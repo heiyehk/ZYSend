@@ -420,6 +420,24 @@ class AppLocalizations {
   String stagedFilesSummary(int count, String size) =>
       _t('stagedFilesSummary', {'count': '$count', 'size': size});
   String get removeAttachment => _t('removeAttachment');
+  String get openSourceNotice => _t('openSourceNotice');
+  String notifSendingTitle(String name) =>
+      _t('notifSendingTitle', {'name': name});
+  String notifReceivingTitle(String name) =>
+      _t('notifReceivingTitle', {'name': name});
+  String notifTransferCompletedTitle(String name) =>
+      _t('notifTransferCompletedTitle', {'name': name});
+  String notifTransferFailedTitle(String name) =>
+      _t('notifTransferFailedTitle', {'name': name});
+  String notifSentBody(String file) => _t('notifSentBody', {'file': file});
+  String notifSavedBody(String file) => _t('notifSavedBody', {'file': file});
+  String notifNewMessageTitle(String name) =>
+      _t('notifNewMessageTitle', {'name': name});
+  String get notifTrustAndAcceptShort => _t('notifTrustAndAcceptShort');
+  String get notifTrustAndAllowShort => _t('notifTrustAndAllowShort');
+  String get notifAcceptShort => _t('notifAcceptShort');
+  String get notifAllowShort => _t('notifAllowShort');
+  String get notifCancelTransfer => _t('notifCancelTransfer');
 }
 
 class _AppLocalizationsDelegate

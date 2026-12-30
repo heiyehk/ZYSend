@@ -3,6 +3,8 @@
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
+#include <algorithm>
+
 #include "resource.h"
 
 namespace {
@@ -122,7 +124,8 @@ Win32Window::~Win32Window() {
 
 bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
-                         const Size& size) {
+                         const Size& size,
+                         bool center) {
   Destroy();
 
   const wchar_t* window_class =
@@ -134,10 +137,31 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
+  int win_width = Scale(size.width, scale_factor);
+  int win_height = Scale(size.height, scale_factor);
+  int win_x = Scale(origin.x, scale_factor);
+  int win_y = Scale(origin.y, scale_factor);
+
+  if (center) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(monitor, &mi)) {
+      LONG work_w = mi.rcWork.right - mi.rcWork.left;
+      LONG work_h = mi.rcWork.bottom - mi.rcWork.top;
+      win_width = static_cast<int>(
+          std::min<LONG>(static_cast<LONG>(win_width), work_w));
+      win_height = static_cast<int>(
+          std::min<LONG>(static_cast<LONG>(win_height), work_h));
+      win_x = static_cast<int>(
+          mi.rcWork.left + std::max<LONG>(0, (work_w - win_width) / 2));
+      win_y = static_cast<int>(
+          mi.rcWork.top + std::max<LONG>(0, (work_h - win_height) / 2));
+    }
+  }
+
   HWND window = CreateWindow(
       window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      win_x, win_y, win_width, win_height,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
@@ -212,6 +236,16 @@ Win32Window::MessageHandler(HWND hwnd,
         SetFocus(child_content_);
       }
       return 0;
+
+    case WM_GETMINMAXINFO: {
+      auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
+      HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+      double scale_factor = dpi / 96.0;
+      mmi->ptMinTrackSize.x = Scale(420, scale_factor);
+      mmi->ptMinTrackSize.y = Scale(520, scale_factor);
+      return 0;
+    }
 
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);

@@ -1,20 +1,31 @@
 import Cocoa
 import FlutterMacOS
 import UniformTypeIdentifiers
+import UserNotifications
 
 class MainFlutterWindow: NSWindow {
+  private var registeredCategories: [String: UNNotificationCategory] = [:]
+  private var dockProgressIndicator: NSProgressIndicator?
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
-    let windowFrame = self.frame
     self.contentViewController = flutterViewController
-    self.setFrame(windowFrame, display: true)
+    self.setContentSize(NSSize(width: 920, height: 640))
+    self.minSize = NSSize(width: 420, height: 520)
+    self.center()
     self.title = "ZYSend"
 
     let channel = FlutterMethodChannel(
-      name: "com.zy.zysend/platform",
+      name: "io.github.heiyehk.zysend/platform",
       binaryMessenger: flutterViewController.engine.binaryMessenger
     )
+    (NSApp.delegate as? AppDelegate)?.platformChannel = channel
+
     channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
       switch call.method {
       case "pickFiles":
         let args = call.arguments as? [String: Any]
@@ -74,6 +85,42 @@ class MainFlutterWindow: NSWindow {
         let pb = NSPasteboard.general
         pb.clearContents()
         result(pb.writeObjects([url]))
+      case "requestNotificationPermission":
+        UNUserNotificationCenter.current().requestAuthorization(
+          options: [.alert, .sound, .badge]
+        ) { granted, _ in
+          DispatchQueue.main.async {
+            result(granted)
+          }
+        }
+      case "consumePendingNotificationAction":
+        let delegate = NSApp.delegate as? AppDelegate
+        let pending = delegate?.pendingNotificationAction
+        delegate?.pendingNotificationAction = nil
+        result(pending)
+      case "showNotification":
+        let args = call.arguments as? [String: Any]
+        self.showSystemNotification(args: args, result: result)
+      case "cancelNotification":
+        if let args = call.arguments as? [String: Any],
+           let id = args["id"] as? String,
+           !id.isEmpty {
+          let center = UNUserNotificationCenter.current()
+          center.removePendingNotificationRequests(withIdentifiers: [id])
+          center.removeDeliveredNotifications(withIdentifiers: [id])
+        }
+        result(nil)
+      case "updateTaskbarProgress":
+        let args = call.arguments as? [String: Any]
+        let state = (args?["state"] as? String) ?? "none"
+        let progress = (args?["progress"] as? Int) ?? 0
+        self.updateDockProgress(state: state, progress: progress)
+        result(nil)
+      case "bringToFront":
+        NSApp.activate(ignoringOtherApps: true)
+        self.deminiaturize(nil)
+        self.makeKeyAndOrderFront(nil)
+        result(nil)
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -82,5 +129,125 @@ class MainFlutterWindow: NSWindow {
     RegisterGeneratedPlugins(registry: flutterViewController)
 
     super.awakeFromNib()
+  }
+
+  private func showSystemNotification(
+    args: [String: Any]?,
+    result: @escaping FlutterResult
+  ) {
+    guard let args = args,
+          let id = args["id"] as? String,
+          !id.isEmpty else {
+      result(false)
+      return
+    }
+    let category = (args["category"] as? String) ?? "chat_message"
+    let title = (args["title"] as? String) ?? "ZYSend"
+    let body = (args["body"] as? String) ?? ""
+    let subText = args["subText"] as? String
+    let silent = (args["silent"] as? Bool) ?? false
+    let rawPayload = (args["payload"] as? [String: Any]) ?? [:]
+    var payload: [String: String] = [:]
+    for (key, value) in rawPayload {
+      payload[key] = "\(value)"
+    }
+    let rawActions = (args["actions"] as? [[String: Any]]) ?? []
+    var notificationActions: [UNNotificationAction] = []
+    var catKeyParts: [String] = [category]
+    for item in rawActions {
+      guard let actId = item["id"] as? String,
+            let label = item["label"] as? String,
+            !actId.isEmpty,
+            !label.isEmpty else {
+        continue
+      }
+      catKeyParts.append("\(actId):\(label)")
+      let options: UNNotificationActionOptions = (actId == "open") ? [.foreground] : []
+      notificationActions.append(
+        UNNotificationAction(identifier: actId, title: label, options: options)
+      )
+    }
+
+    let center = UNUserNotificationCenter.current()
+    let categoryId = "zysend_\(abs(catKeyParts.joined(separator: "|").hashValue))"
+    if !notificationActions.isEmpty {
+      let notifCategory = UNNotificationCategory(
+        identifier: categoryId,
+        actions: notificationActions,
+        intentIdentifiers: [],
+        options: []
+      )
+      registeredCategories[categoryId] = notifCategory
+      center.setNotificationCategories(Set(registeredCategories.values))
+    }
+
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = body
+    if let subText = subText, !subText.isEmpty {
+      content.subtitle = subText
+    }
+    if !silent {
+      content.sound = .default
+    }
+    if !notificationActions.isEmpty {
+      content.categoryIdentifier = categoryId
+    }
+    content.userInfo = [
+      "notificationId": id,
+      "payload": payload,
+      "silent": silent,
+    ]
+
+    let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+    center.add(request) { error in
+      DispatchQueue.main.async {
+        result(error == nil)
+      }
+    }
+  }
+
+  private func updateDockProgress(state: String, progress: Int) {
+    DispatchQueue.main.async {
+      let dockTile = NSApp.dockTile
+      if state == "none" {
+        dockTile.contentView = nil
+        self.dockProgressIndicator = nil
+        dockTile.display()
+        return
+      }
+
+      if self.dockProgressIndicator == nil {
+        let size = dockTile.size
+        let container = NSView(frame: NSRect(origin: .zero, size: size))
+        let iconView = NSImageView(frame: NSRect(origin: .zero, size: size))
+        iconView.image = NSApp.applicationIconImage
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        container.addSubview(iconView)
+
+        let barHeight: CGFloat = 14
+        let inset: CGFloat = 8
+        let bar = NSProgressIndicator(
+          frame: NSRect(x: inset, y: inset, width: max(20, size.width - inset * 2), height: barHeight)
+        )
+        bar.style = .bar
+        bar.minValue = 0
+        bar.maxValue = 100
+        container.addSubview(bar)
+        dockTile.contentView = container
+        self.dockProgressIndicator = bar
+      }
+
+      guard let bar = self.dockProgressIndicator else { return }
+      if state == "indeterminate" {
+        bar.isIndeterminate = true
+        bar.startAnimation(nil)
+      } else {
+        bar.stopAnimation(nil)
+        bar.isIndeterminate = false
+        bar.doubleValue = Double(min(max(progress, 0), 100))
+      }
+      dockTile.display()
+    }
   }
 }

@@ -56,6 +56,8 @@ class AppController extends ChangeNotifier {
         scanStateNotifier.value = state;
       },
     );
+    _notificationActionSub =
+        this.platformBridge.onNotificationAction.listen(_handleNotificationAction);
   }
 
   /// Creates a pre-populated controller without binding sockets for widget tests.
@@ -110,9 +112,11 @@ class AppController extends ChangeNotifier {
     if (peers.isNotEmpty) {
       _selectedPeerId = peers.first.id;
     }
+    _notificationActionSub =
+        this.platformBridge.onNotificationAction.listen(_handleNotificationAction);
   }
 
-  static const String appVersion = '0.0.5';
+  static const String appVersion = '0.0.6';
 
   final PlatformBridge platformBridge;
   final UpdateService updateService;
@@ -124,7 +128,19 @@ class AppController extends ChangeNotifier {
   TransferEngine? _engine;
   StreamSubscription<List<String>>? _dropSub;
   StreamSubscription<PendingSharePayload>? _shareSub;
+  StreamSubscription<NotificationActionEvent>? _notificationActionSub;
   TlsIdentity? _tlsIdentity;
+  bool _isAppInForeground = true;
+  String? _pendingOpenPeerId;
+  final Set<String> _activeRequestNotifIds = {};
+  final Set<String> _activeTransferNotifIds = {};
+  final Set<String> _passiveNotifIds = {};
+  final Map<String, int> _lastNotifProgressMs = {};
+  final Map<String, int> _lastNotifProgressPct = {};
+  int _lastTaskbarUpdateMs = 0;
+  TaskbarProgressState _lastTaskbarState = TaskbarProgressState.none;
+  int _lastTaskbarPct = -1;
+  Timer? _taskbarErrorResetTimer;
   Map<String, String> _trustedFingerprints = {};
   String _deviceModel = '';
   String _nativeDeviceName = '';
@@ -227,6 +243,359 @@ class AppController extends ChangeNotifier {
       _pendingIncomingRequests.isEmpty ? null : _pendingIncomingRequests.first;
   int get pendingIncomingCount => _pendingIncomingRequests.length;
   List<String> get diagnosticLogs => List.unmodifiable(_diagnosticLogs);
+  bool get isAppInForeground => _isAppInForeground;
+  String? get pendingOpenPeerId => _pendingOpenPeerId;
+
+  String? consumePendingOpenPeerId() {
+    final value = _pendingOpenPeerId;
+    _pendingOpenPeerId = null;
+    return value;
+  }
+
+  void setAppForeground(bool inForeground) {
+    if (_isAppInForeground == inForeground) return;
+    _isAppInForeground = inForeground;
+    if (inForeground) {
+      for (final id in _passiveNotifIds.toList()) {
+        unawaited(platformBridge.cancelNotification(id));
+      }
+      _passiveNotifIds.clear();
+      for (final reqId in _activeRequestNotifIds.toList()) {
+        unawaited(platformBridge.cancelNotification('req_$reqId'));
+      }
+      _activeRequestNotifIds.clear();
+      if (_lastTaskbarState == TaskbarProgressState.error) {
+        _syncTaskbarProgress();
+      }
+    } else {
+      for (final req in _pendingIncomingRequests) {
+        if (!_activeRequestNotifIds.contains(req.id)) {
+          _notifyIncomingRequest(req);
+        }
+      }
+    }
+  }
+
+  void _cancelIncomingRequestNotif(String requestId) {
+    if (_activeRequestNotifIds.remove(requestId)) {
+      unawaited(platformBridge.cancelNotification('req_$requestId'));
+    }
+  }
+
+  bool _removePendingRequestsWhere(bool Function(IncomingRequest) test) {
+    final toRemove = _pendingIncomingRequests.where(test).toList();
+    if (toRemove.isEmpty) return false;
+    for (final req in toRemove) {
+      _cancelIncomingRequestNotif(req.id);
+    }
+    _pendingIncomingRequests.removeWhere(test);
+    return true;
+  }
+
+  void _notifyIncomingRequest(IncomingRequest req) {
+    if (_isAppInForeground) return;
+    final isFile = req.message.isFileLike;
+    final title = req.isPeerWhitelisted
+        ? l10n.incomingFileRequestTitle
+        : (isFile
+            ? l10n.incomingUnpairedFileTitle
+            : l10n.incomingUnpairedMsgTitle);
+    final body = isFile
+        ? '${req.peerAlias}: ${req.message.fileName ?? l10n.fileTag} (${formatBytes(req.message.fileSize ?? 0)})'
+        : '${req.peerAlias}: ${(req.message.text ?? '').trim()}';
+    final actions = <NotificationActionButton>[
+      NotificationActionButton(
+        id: 'accept',
+        label: isFile ? l10n.notifAcceptShort : l10n.notifAllowShort,
+      ),
+      if (!req.isPeerWhitelisted)
+        NotificationActionButton(
+          id: 'trust',
+          label: isFile
+              ? l10n.notifTrustAndAcceptShort
+              : l10n.notifTrustAndAllowShort,
+        ),
+      NotificationActionButton(
+        id: 'reject',
+        label: l10n.reject,
+      ),
+    ];
+    _activeRequestNotifIds.add(req.id);
+    unawaited(
+      platformBridge.showNotification(
+        SystemNotificationRequest(
+          id: 'req_${req.id}',
+          category: 'incoming_request',
+          title: title,
+          body: body,
+          actions: actions,
+          payload: {
+            'requestId': req.id,
+            'peerId': req.peerId,
+            'messageId': req.message.id,
+          },
+        ),
+      ),
+    );
+  }
+
+  void _notifyTransferProgress(
+    String peerId,
+    ChatMessage msg, {
+    bool force = false,
+  }) {
+    if (!msg.isFileLike || msg.status != MessageStatus.transferring) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final pct = (msg.fileSize != null && msg.fileSize! > 0)
+        ? (msg.progress * 100).round().clamp(0, 100)
+        : -1;
+    _syncTaskbarProgress();
+
+    if (platformBridge.isMacOS && _isAppInForeground) {
+      return;
+    }
+
+    final isFirst = !_activeTransferNotifIds.contains(msg.id);
+    final lastMs = _lastNotifProgressMs[msg.id] ?? 0;
+    final lastPct = _lastNotifProgressPct[msg.id] ?? -2;
+    final minIntervalMs = platformBridge.isMacOS ? 1000 : 500;
+    final completedEdge = pct == 100 && lastPct != 100;
+    if (!force && !isFirst && !completedEdge && nowMs - lastMs < minIntervalMs) {
+      return;
+    }
+
+    _activeTransferNotifIds.add(msg.id);
+    _lastNotifProgressMs[msg.id] = nowMs;
+    _lastNotifProgressPct[msg.id] = pct;
+
+    final peerName = _peers[peerId]?.displayName ?? l10n.unknownDevice;
+    final title = msg.isOutgoing
+        ? l10n.notifSendingTitle(peerName)
+        : l10n.notifReceivingTitle(peerName);
+    final body = msg.fileName ?? l10n.fileTag;
+    final subText = pct >= 0
+        ? (msg.speedBytesPerSec > 0
+            ? '$pct% · ${formatSpeed(msg.speedBytesPerSec)}'
+            : '$pct% · ${formatBytes(msg.transferredBytes)} / ${formatBytes(msg.fileSize ?? 0)}')
+        : formatBytes(msg.transferredBytes);
+
+    unawaited(
+      platformBridge.showNotification(
+        SystemNotificationRequest(
+          id: 'xfer_${msg.id}',
+          category: 'transfer_progress',
+          title: title,
+          body: body,
+          subText: subText,
+          progress: pct,
+          ongoing: true,
+          silent: true,
+          actions: [
+            NotificationActionButton(
+              id: 'cancel',
+              label: l10n.notifCancelTransfer,
+            ),
+          ],
+          payload: {
+            'peerId': peerId,
+            'messageId': msg.id,
+          },
+        ),
+      ),
+    );
+  }
+
+  void _clearTransferProgressNotif(String messageId) {
+    _lastNotifProgressMs.remove(messageId);
+    _lastNotifProgressPct.remove(messageId);
+    if (_activeTransferNotifIds.remove(messageId)) {
+      unawaited(platformBridge.cancelNotification('xfer_$messageId'));
+    }
+  }
+
+  void _notifyTransferTerminal(String peerId, ChatMessage msg) {
+    _clearTransferProgressNotif(msg.id);
+    _syncTaskbarProgress(failedJustNow: msg.status == MessageStatus.failed);
+    if (_isAppInForeground) return;
+    if (msg.status != MessageStatus.completed &&
+        msg.status != MessageStatus.failed) {
+      return;
+    }
+    final peerName = _peers[peerId]?.displayName ?? l10n.unknownDevice;
+    final fileName = msg.fileName ?? l10n.fileTag;
+    final completed = msg.status == MessageStatus.completed;
+    final notifId = 'done_${msg.id}';
+    _passiveNotifIds.add(notifId);
+    unawaited(
+      platformBridge.showNotification(
+        SystemNotificationRequest(
+          id: notifId,
+          category: 'transfer_done',
+          title: completed
+              ? l10n.notifTransferCompletedTitle(peerName)
+              : l10n.notifTransferFailedTitle(peerName),
+          body: completed
+              ? (msg.isOutgoing
+                  ? l10n.notifSentBody(fileName)
+                  : l10n.notifSavedBody(fileName))
+              : '$fileName · ${msg.errorMessage ?? l10n.statusFailed}',
+          payload: {
+            'peerId': peerId,
+            'messageId': msg.id,
+          },
+        ),
+      ),
+    );
+  }
+
+  void _notifyBackgroundChatMessage(ChatMessage msg) {
+    if (_isAppInForeground) return;
+    final peerName = _peers[msg.peerId]?.displayName ?? l10n.unknownDevice;
+    final notifId = 'msg_${msg.peerId}';
+    _passiveNotifIds.add(notifId);
+    unawaited(
+      platformBridge.showNotification(
+        SystemNotificationRequest(
+          id: notifId,
+          category: 'chat_message',
+          title: l10n.notifNewMessageTitle(peerName),
+          body: (msg.text ?? '').trim(),
+          payload: {
+            'peerId': msg.peerId,
+            'messageId': msg.id,
+          },
+        ),
+      ),
+    );
+  }
+
+  void _syncTaskbarProgress({bool failedJustNow = false}) {
+    var activeCount = 0;
+    var totalBytes = 0;
+    var doneBytes = 0;
+    for (final list in _conversations.values) {
+      for (final msg in list) {
+        if (msg.isFileLike && msg.status == MessageStatus.transferring) {
+          activeCount++;
+          final size = msg.fileSize ?? 0;
+          if (size > 0) {
+            totalBytes += size;
+            doneBytes += msg.transferredBytes.clamp(0, size);
+          }
+        }
+      }
+    }
+
+    if (activeCount > 0) {
+      _taskbarErrorResetTimer?.cancel();
+      _taskbarErrorResetTimer = null;
+      final state = totalBytes > 0
+          ? TaskbarProgressState.normal
+          : TaskbarProgressState.indeterminate;
+      final pct = totalBytes > 0
+          ? ((doneBytes * 100) / totalBytes).round().clamp(0, 100)
+          : 0;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (state == _lastTaskbarState &&
+          (pct == _lastTaskbarPct || nowMs - _lastTaskbarUpdateMs < 250)) {
+        return;
+      }
+      _lastTaskbarState = state;
+      _lastTaskbarPct = pct;
+      _lastTaskbarUpdateMs = nowMs;
+      unawaited(
+        platformBridge.updateTaskbarProgress(state: state, progress: pct),
+      );
+      return;
+    }
+
+    if (failedJustNow) {
+      _taskbarErrorResetTimer?.cancel();
+      _lastTaskbarState = TaskbarProgressState.error;
+      _lastTaskbarPct = 100;
+      unawaited(
+        platformBridge.updateTaskbarProgress(
+          state: TaskbarProgressState.error,
+          progress: 100,
+        ),
+      );
+      _taskbarErrorResetTimer = Timer(const Duration(seconds: 3), () {
+        if (_lastTaskbarState == TaskbarProgressState.error) {
+          _lastTaskbarState = TaskbarProgressState.none;
+          _lastTaskbarPct = -1;
+          unawaited(
+            platformBridge.updateTaskbarProgress(
+              state: TaskbarProgressState.none,
+            ),
+          );
+        }
+      });
+      return;
+    }
+
+    if (_lastTaskbarState != TaskbarProgressState.none) {
+      _taskbarErrorResetTimer?.cancel();
+      _taskbarErrorResetTimer = null;
+      _lastTaskbarState = TaskbarProgressState.none;
+      _lastTaskbarPct = -1;
+      unawaited(
+        platformBridge.updateTaskbarProgress(state: TaskbarProgressState.none),
+      );
+    }
+  }
+
+  void _handleNotificationAction(NotificationActionEvent event) {
+    final action = event.actionId;
+    final requestId = event.payload['requestId'] ?? '';
+    final peerId = event.payload['peerId'] ?? '';
+    final messageId = event.payload['messageId'] ?? '';
+
+    IncomingRequest? findRequest() {
+      for (final req in _pendingIncomingRequests) {
+        if ((requestId.isNotEmpty && req.id == requestId) ||
+            (messageId.isNotEmpty && req.message.id == messageId)) {
+          return req;
+        }
+      }
+      return null;
+    }
+
+    switch (action) {
+      case 'accept':
+      case 'trust':
+        final req = findRequest();
+        if (req != null) {
+          unawaited(
+            approveIncomingRequest(
+              req,
+              addToWhitelist: action == 'trust',
+            ),
+          );
+        }
+        break;
+      case 'reject':
+        final req = findRequest();
+        if (req != null) {
+          rejectIncomingRequest(req);
+        }
+        break;
+      case 'cancel':
+        if (peerId.isNotEmpty && messageId.isNotEmpty) {
+          final msg = messageById(peerId, messageId);
+          if (msg != null && msg.status.isActiveTransfer) {
+            cancelTransfer(msg);
+          }
+        }
+        break;
+      case 'open':
+      default:
+        if (peerId.isNotEmpty) {
+          _pendingOpenPeerId = peerId;
+          notifyListeners();
+        }
+        break;
+    }
+  }
 
   bool isPeerWhitelisted(String peerId) =>
       _settings.whitelistedPeerIds.contains(peerId);
@@ -414,6 +783,12 @@ class AppController extends ChangeNotifier {
     }
     _initialized = true;
     notifyListeners();
+
+    unawaited(platformBridge.requestNotificationPermission());
+    final pendingNotif = await platformBridge.consumePendingNotificationAction();
+    if (pendingNotif != null) {
+      _handleNotificationAction(pendingNotif);
+    }
 
     if (initialSharedPaths.isNotEmpty) {
       final files = await platformBridge.filesFromPaths(initialSharedPaths);
@@ -607,11 +982,9 @@ class AppController extends ChangeNotifier {
       _sortedPeersCache = null;
       changed = true;
     }
-    final beforeReqs = _pendingIncomingRequests.length;
-    _pendingIncomingRequests.removeWhere(
+    if (_removePendingRequestsWhere(
       (r) => r.peerId == peerId && r.message.isFileLike,
-    );
-    if (_pendingIncomingRequests.length != beforeReqs) {
+    )) {
       changed = true;
     }
     final list = _conversations[peerId];
@@ -636,10 +1009,7 @@ class AppController extends ChangeNotifier {
 
   void _handleIncomingOfferCancelled(String peerId, String messageId) {
     final removedReq =
-        _pendingIncomingRequests.any((r) => r.message.id == messageId);
-    if (removedReq) {
-      _pendingIncomingRequests.removeWhere((r) => r.message.id == messageId);
-    }
+        _removePendingRequestsWhere((r) => r.message.id == messageId);
     var removedMsg = false;
     final list = _conversations[peerId];
     if (list != null) {
@@ -679,6 +1049,23 @@ class AppController extends ChangeNotifier {
       status: MessageStatus.transferring,
       transferredBytes: transferredBytes,
       speedBytesPerSec: speedBytesPerSec,
+    );
+  }
+
+  @visibleForTesting
+  void debugSimulateTransferStatus(
+    String peerId,
+    String messageId, {
+    required MessageStatus status,
+    int? transferredBytes,
+    String? errorMessage,
+  }) {
+    _handleMessageUpdated(
+      peerId,
+      messageId,
+      status: status,
+      transferredBytes: transferredBytes,
+      errorMessage: errorMessage,
     );
   }
 
@@ -832,19 +1219,19 @@ class AppController extends ChangeNotifier {
       return;
     }
     final peer = _peers[message.peerId];
-    _pendingIncomingRequests.add(
-      IncomingRequest(
-        id: _uuid.v4(),
-        peerId: message.peerId,
-        peerAlias: peer?.displayName ?? l10n.unknownDevice,
-        peerModel: peer?.deviceModel ?? '',
-        peerIp: peer?.ip ?? '',
-        peerPort: peer?.port ?? _boundPort,
-        certFingerprint: peer?.certFingerprint ?? '',
-        message: message,
-        isPeerWhitelisted: isPeerWhitelisted(message.peerId),
-      ),
+    final req = IncomingRequest(
+      id: _uuid.v4(),
+      peerId: message.peerId,
+      peerAlias: peer?.displayName ?? l10n.unknownDevice,
+      peerModel: peer?.deviceModel ?? '',
+      peerIp: peer?.ip ?? '',
+      peerPort: peer?.port ?? _boundPort,
+      certFingerprint: peer?.certFingerprint ?? '',
+      message: message,
+      isPeerWhitelisted: isPeerWhitelisted(message.peerId),
     );
+    _pendingIncomingRequests.add(req);
+    _notifyIncomingRequest(req);
     notifyListeners();
   }
 
@@ -875,6 +1262,7 @@ class AppController extends ChangeNotifier {
           _sessionApprovedPeerIds.contains(peerId);
       if (trusted) {
         _appendMessage(message);
+        _notifyBackgroundChatMessage(message);
       } else {
         _enqueueIncomingRequest(message);
       }
@@ -889,7 +1277,7 @@ class AppController extends ChangeNotifier {
         .where((r) => r.peerId == peerId)
         .toList();
     if (queued.isNotEmpty) {
-      _pendingIncomingRequests.removeWhere((r) => r.peerId == peerId);
+      _removePendingRequestsWhere((r) => r.peerId == peerId);
     }
     final acceptedFileIds = <String>{};
     for (final item in queued) {
@@ -987,7 +1375,7 @@ class AppController extends ChangeNotifier {
     IncomingRequest request, {
     bool addToWhitelist = false,
   }) async {
-    _pendingIncomingRequests.removeWhere((r) => r.id == request.id);
+    _removePendingRequestsWhere((r) => r.id == request.id);
     _sessionApprovedPeerIds.add(request.peerId);
     if (request.message.type == MessageType.text) {
       _appendMessage(request.message);
@@ -1006,7 +1394,7 @@ class AppController extends ChangeNotifier {
               r.peerId == request.peerId && r.message.type == MessageType.text)
           .toList();
       for (final item in queuedTexts) {
-        _pendingIncomingRequests.removeWhere((r) => r.id == item.id);
+        _removePendingRequestsWhere((r) => r.id == item.id);
         _appendMessage(item.message);
       }
     }
@@ -1014,7 +1402,7 @@ class AppController extends ChangeNotifier {
   }
 
   void rejectIncomingRequest(IncomingRequest request) {
-    _pendingIncomingRequests.removeWhere((r) => r.id == request.id);
+    _removePendingRequestsWhere((r) => r.id == request.id);
     if (request.message.isFileLike) {
       rejectFile(request.message);
     }
@@ -1065,8 +1453,17 @@ class AppController extends ChangeNotifier {
         localPath == null &&
         !movedForAccept;
     if (isProgressOnly) {
+      _notifyTransferProgress(peerId, next);
       transferTickNotifier.value++;
       return;
+    }
+
+    if (next.status == MessageStatus.transferring) {
+      _notifyTransferProgress(
+        peerId,
+        next,
+        force: prev.status != MessageStatus.transferring,
+      );
     }
 
     final shouldPersist = status != null && status != MessageStatus.transferring;
@@ -1077,7 +1474,10 @@ class AppController extends ChangeNotifier {
         status == MessageStatus.rejected ||
         status == MessageStatus.completed ||
         status == MessageStatus.failed) {
-      _pendingIncomingRequests.removeWhere((r) => r.message.id == messageId);
+      _removePendingRequestsWhere((r) => r.message.id == messageId);
+      if (next.isFileLike) {
+        _notifyTransferTerminal(peerId, next);
+      }
     }
     if (status == MessageStatus.failed &&
         errorMessage != null &&
@@ -1090,6 +1490,9 @@ class AppController extends ChangeNotifier {
   Future<void> selectPeer(String? peerId) async {
     _selectedPeerId = peerId;
     if (peerId != null) {
+      if (_passiveNotifIds.remove('msg_$peerId')) {
+        unawaited(platformBridge.cancelNotification('msg_$peerId'));
+      }
       final peer = _peers[peerId];
       if (peer != null && peer.unreadCount > 0) {
         _peers[peerId] = peer.copyWith(unreadCount: 0);
@@ -1485,7 +1888,7 @@ class AppController extends ChangeNotifier {
     String peerId,
     String messageId,
   ) async {
-    _pendingIncomingRequests.removeWhere((r) => r.message.id == messageId);
+    _removePendingRequestsWhere((r) => r.message.id == messageId);
     await _ensureConversationLoaded(peerId);
     final list = _conversations[peerId];
     if (list != null) {
@@ -1513,7 +1916,9 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _applyMessageRecalled(String peerId, String messageId) async {
-    _pendingIncomingRequests.removeWhere((r) => r.message.id == messageId);
+    _removePendingRequestsWhere((r) => r.message.id == messageId);
+    _clearTransferProgressNotif(messageId);
+    _syncTaskbarProgress();
     final list = _conversations[peerId];
     if (list == null) return;
     final idx = list.indexWhere((m) => m.id == messageId);
@@ -1657,7 +2062,7 @@ class AppController extends ChangeNotifier {
     if (idx >= 0 && list![idx].status != MessageStatus.pendingAccept) {
       return;
     }
-    _pendingIncomingRequests.removeWhere((r) => r.message.id == message.id);
+    _removePendingRequestsWhere((r) => r.message.id == message.id);
     if (idx < 0) {
       _appendMessage(message);
     } else if (_moveMessageToEnd(message.peerId, message.id)) {
@@ -1810,6 +2215,20 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _dropSub?.cancel();
     _shareSub?.cancel();
+    _notificationActionSub?.cancel();
+    _taskbarErrorResetTimer?.cancel();
+    for (final reqId in _activeRequestNotifIds) {
+      unawaited(platformBridge.cancelNotification('req_$reqId'));
+    }
+    for (final msgId in _activeTransferNotifIds) {
+      unawaited(platformBridge.cancelNotification('xfer_$msgId'));
+    }
+    for (final notifId in _passiveNotifIds) {
+      unawaited(platformBridge.cancelNotification(notifId));
+    }
+    unawaited(
+      platformBridge.updateTaskbarProgress(state: TaskbarProgressState.none),
+    );
     scanStateNotifier.dispose();
     transferTickNotifier.dispose();
     appThemeLocaleNotifier.dispose();

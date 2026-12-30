@@ -1,13 +1,20 @@
-package com.zy.zysend
+package io.github.heiyehk.zysend
 
+import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -27,22 +34,51 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
-        private const val CHANNEL = "com.zy.zysend/platform"
+        private const val CHANNEL = "io.github.heiyehk.zysend/platform"
         private const val REQUEST_PICK_FILES = 9401
         private const val REQUEST_INSTALL_PACKAGES_PERMISSION = 9402
+        private const val REQUEST_NOTIFICATION_PERMISSION = 9403
         private const val BUFFER_SIZE = 64 * 1024
+
+        const val CHANNEL_REQUESTS = "zysend_requests"
+        const val CHANNEL_PROGRESS = "zysend_progress"
+        const val CHANNEL_ALERTS = "zysend_alerts"
+        const val ACTION_NOTIFICATION_TAP = "io.github.heiyehk.zysend.NOTIFICATION_TAP"
+        const val EXTRA_NOTIFICATION_ID = "notificationId"
+        const val EXTRA_ACTION_ID = "actionId"
+        const val EXTRA_ANDROID_ID = "androidId"
+        const val EXTRA_PAYLOAD_KEYS = "payloadKeys"
+        const val EXTRA_PAYLOAD_VALUES = "payloadValues"
+
+        @Volatile
+        private var activeInstance: WeakReference<MainActivity>? = null
+
+        fun notificationIntId(logicalId: String): Int =
+            logicalId.hashCode() and 0x7FFFFFFF
+
+        fun dispatchNotificationAction(
+            notificationId: String,
+            actionId: String,
+            payload: Map<String, String>
+        ) {
+            val activity = activeInstance?.get() ?: return
+            activity.handleNotificationActionFromReceiver(notificationId, actionId, payload)
+        }
     }
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var platformChannel: MethodChannel? = null
     private var pendingPickResult: MethodChannel.Result? = null
+    private var pendingNotificationPermResult: MethodChannel.Result? = null
     private var pendingSharePayload: Map<String, Any>? = null
+    private var pendingNotificationAction: Map<String, Any>? = null
     private var dartReadyForShares = false
     private var pendingInstallUri: Uri? = null
     private var pendingInstallMime: String = "application/vnd.android.package-archive"
@@ -50,6 +86,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeInstance = WeakReference(this)
+        ensureNotificationChannels()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
         window.statusBarColor = Color.TRANSPARENT
@@ -60,12 +98,14 @@ class MainActivity : FlutterActivity() {
             window.isStatusBarContrastEnforced = false
         }
         handleShareIntent(intent, isWarmStart = false)
+        handleNotificationIntent(intent, isWarmStart = false)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent, isWarmStart = true)
+        handleNotificationIntent(intent, isWarmStart = true)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -132,6 +172,30 @@ class MainActivity : FlutterActivity() {
                 }
                 "releaseMulticastLock" -> {
                     releaseMulticastLock()
+                    result.success(true)
+                }
+                "requestNotificationPermission" -> {
+                    requestNotificationPermission(result)
+                }
+                "consumePendingNotificationAction" -> {
+                    val action = pendingNotificationAction
+                    pendingNotificationAction = null
+                    result.success(action)
+                }
+                "showNotification" -> {
+                    result.success(showSystemNotification(call.arguments as? Map<*, *>))
+                }
+                "cancelNotification" -> {
+                    val logicalId = call.argument<String>("id")
+                    if (!logicalId.isNullOrEmpty()) {
+                        cancelSystemNotification(logicalId)
+                    }
+                    result.success(null)
+                }
+                "updateTaskbarProgress" -> {
+                    result.success(true)
+                }
+                "bringToFront" -> {
                     result.success(true)
                 }
                 else -> result.notImplemented()
@@ -736,7 +800,248 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun ensureNotificationChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val requests = NotificationChannel(
+            CHANNEL_REQUESTS,
+            "Incoming Requests",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Alerts for incoming file and message requests"
+        }
+        val progress = NotificationChannel(
+            CHANNEL_PROGRESS,
+            "Transfer Progress",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Ongoing file transfer progress"
+            setSound(null, null)
+            enableVibration(false)
+        }
+        val alerts = NotificationChannel(
+            CHANNEL_ALERTS,
+            "Messages & Completed Transfers",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Background chat messages and completed transfers"
+        }
+        manager.createNotificationChannel(requests)
+        manager.createNotificationChannel(progress)
+        manager.createNotificationChannel(alerts)
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun requestNotificationPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasNotificationPermission()) {
+            result.success(true)
+            return
+        }
+        if (pendingNotificationPermResult != null) {
+            result.success(false)
+            return
+        }
+        pendingNotificationPermResult = result
+        requestPermissions(
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQUEST_NOTIFICATION_PERMISSION
+        )
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATION_PERMISSION) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val callback = pendingNotificationPermResult
+            pendingNotificationPermResult = null
+            callback?.success(granted)
+        }
+    }
+
+    private fun handleNotificationIntent(intent: Intent?, isWarmStart: Boolean) {
+        if (intent == null || intent.action != ACTION_NOTIFICATION_TAP) return
+        val logicalId = intent.getStringExtra(EXTRA_NOTIFICATION_ID) ?: return
+        val actionId = intent.getStringExtra(EXTRA_ACTION_ID) ?: "open"
+        val keys = intent.getStringArrayListExtra(EXTRA_PAYLOAD_KEYS) ?: arrayListOf()
+        val values = intent.getStringArrayListExtra(EXTRA_PAYLOAD_VALUES) ?: arrayListOf()
+        val payload = HashMap<String, String>()
+        val count = minOf(keys.size, values.size)
+        for (i in 0 until count) {
+            payload[keys[i]] = values[i]
+        }
+        intent.action = null
+        val event = mapOf<String, Any>(
+            "notificationId" to logicalId,
+            "actionId" to actionId,
+            "payload" to payload
+        )
+        val channel = platformChannel
+        if (isWarmStart && channel != null) {
+            mainHandler.post {
+                channel.invokeMethod("onNotificationAction", event)
+            }
+        } else {
+            pendingNotificationAction = event
+        }
+    }
+
+    private fun handleNotificationActionFromReceiver(
+        notificationId: String,
+        actionId: String,
+        payload: Map<String, String>
+    ) {
+        val event = mapOf<String, Any>(
+            "notificationId" to notificationId,
+            "actionId" to actionId,
+            "payload" to payload
+        )
+        mainHandler.post {
+            val channel = platformChannel
+            if (channel != null) {
+                channel.invokeMethod("onNotificationAction", event)
+            } else {
+                pendingNotificationAction = event
+            }
+        }
+    }
+
+    private fun showSystemNotification(args: Map<*, *>?): Boolean {
+        if (args == null || !hasNotificationPermission()) return false
+        val logicalId = args["id"] as? String ?: return false
+        if (logicalId.isEmpty()) return false
+        val category = args["category"] as? String ?: "chat_message"
+        val title = args["title"] as? String ?: "ZYSend"
+        val body = args["body"] as? String ?: ""
+        val subText = args["subText"] as? String
+        val progress = (args["progress"] as? Number)?.toInt()
+        val ongoing = (args["ongoing"] as? Boolean) ?: false
+        val silent = (args["silent"] as? Boolean) ?: false
+
+        val payloadKeys = ArrayList<String>()
+        val payloadValues = ArrayList<String>()
+        val rawPayload = args["payload"] as? Map<*, *>
+        rawPayload?.forEach { (k, v) ->
+            if (k is String && v != null) {
+                payloadKeys.add(k)
+                payloadValues.add(v.toString())
+            }
+        }
+
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        ensureNotificationChannels()
+
+        val channelId = when (category) {
+            "incoming_request" -> CHANNEL_REQUESTS
+            "transfer_progress" -> CHANNEL_PROGRESS
+            else -> CHANNEL_ALERTS
+        }
+        val androidId = notificationIntId(logicalId)
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+        val tapIntent = Intent(this, MainActivity::class.java).apply {
+            action = ACTION_NOTIFICATION_TAP
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_NOTIFICATION_ID, logicalId)
+            putExtra(EXTRA_ACTION_ID, "open")
+            putStringArrayListExtra(EXTRA_PAYLOAD_KEYS, payloadKeys)
+            putStringArrayListExtra(EXTRA_PAYLOAD_VALUES, payloadValues)
+        }
+        val tapPendingIntent = PendingIntent.getActivity(
+            this,
+            androidId,
+            tapIntent,
+            piFlags
+        )
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        builder.setSmallIcon(R.drawable.ic_stat_zysend)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(tapPendingIntent)
+            .setOngoing(ongoing)
+            .setOnlyAlertOnce(silent || ongoing)
+            .setAutoCancel(!ongoing)
+
+        if (!subText.isNullOrEmpty()) {
+            builder.setSubText(subText)
+        }
+        if (category != "transfer_progress" && body.isNotEmpty()) {
+            builder.setStyle(Notification.BigTextStyle().bigText(body))
+        }
+        if (progress != null) {
+            val clamped = if (progress < 0) 0 else progress.coerceIn(0, 100)
+            builder.setProgress(100, clamped, progress < 0)
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            @Suppress("DEPRECATION")
+            when (category) {
+                "incoming_request" -> builder.setPriority(Notification.PRIORITY_HIGH)
+                "transfer_progress" -> builder.setPriority(Notification.PRIORITY_LOW)
+                else -> builder.setPriority(Notification.PRIORITY_DEFAULT)
+            }
+        }
+
+        val rawActions = args["actions"] as? List<*>
+        rawActions?.forEachIndexed { index, item ->
+            val map = item as? Map<*, *> ?: return@forEachIndexed
+            val actionId = map["id"] as? String ?: return@forEachIndexed
+            val label = map["label"] as? String ?: return@forEachIndexed
+            val actionIntent = Intent(this, NotificationActionReceiver::class.java).apply {
+                putExtra(EXTRA_NOTIFICATION_ID, logicalId)
+                putExtra(EXTRA_ACTION_ID, actionId)
+                putExtra(EXTRA_ANDROID_ID, androidId)
+                putStringArrayListExtra(EXTRA_PAYLOAD_KEYS, payloadKeys)
+                putStringArrayListExtra(EXTRA_PAYLOAD_VALUES, payloadValues)
+            }
+            val requestCode = (androidId + index * 31 + 17) and 0x7FFFFFFF
+            val actionPi = PendingIntent.getBroadcast(
+                this,
+                requestCode,
+                actionIntent,
+                piFlags
+            )
+            builder.addAction(
+                Notification.Action.Builder(null as Icon?, label, actionPi).build()
+            )
+        }
+
+        return try {
+            manager.notify(androidId, builder.build())
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    private fun cancelSystemNotification(logicalId: String) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        manager.cancel(notificationIntId(logicalId))
+    }
+
     override fun onDestroy() {
+        if (activeInstance?.get() === this) {
+            activeInstance = null
+        }
         releaseMulticastLock()
         ioExecutor.shutdown()
         super.onDestroy()

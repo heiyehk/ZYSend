@@ -8,7 +8,7 @@
 PRODUCT_NAME = zysend
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.zy.zysend
+PRODUCT_BUNDLE_IDENTIFIER = io.github.heiyehk.zysend
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 heiyehk. All rights reserved.

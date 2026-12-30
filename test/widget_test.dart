@@ -637,7 +637,7 @@ void main() {
     expect(peerYAfter, equals(peerYBefore));
 
     final barSize = tester.getSize(find.byType(LinearProgressIndicator));
-    expect(barSize.width, equals(320.0));
+    expect(barSize.width, equals(280.0));
     expect(tester.takeException(), isNull);
   });
 
@@ -843,8 +843,9 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
 
-    expect(find.text('ZYSend v0.0.5'), findsOneWidget);
+    expect(find.text('ZYSend v0.0.6'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
+    expect(find.text('完全免费且开源 · 暂未上架任何应用商店'), findsOneWidget);
     expect(find.text('github.com/heiyehk/ZYSend'), findsOneWidget);
     expect(find.text('Copyright © 2026 heiyehk'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -1132,6 +1133,93 @@ void main() {
 
     expect(find.textContaining('待发送'), findsNothing);
     expect(controller.messagesFor(peer.id).length, 6);
+    await tester.pump(const Duration(seconds: 3));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'PC Escape pops settings L2/L3 pages one level at a time without bypassing dialogs',
+      (tester) async {
+    tester.view.physicalSize = const Size(920, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final controller = _buildTestController();
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Open Settings (L2)
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('外观主题'), findsOneWidget);
+
+    // Open Advanced Settings (L3)
+    await tester.scrollUntilVisible(find.text('高级设置'), 200);
+    await tester.tap(find.text('高级设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('监听端口'), findsOneWidget);
+
+    // Esc pops L3 -> L2
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('监听端口'), findsNothing);
+    expect(find.text('外观主题'), findsOneWidget);
+
+    // Open Cross-subnet Radar (L3)
+    await tester.scrollUntilVisible(find.text('跨网段扫描'), 200);
+    await tester.tap(find.text('跨网段扫描'));
+    await tester.pumpAndSettle();
+    expect(find.text('网段扫描'), findsOneWidget);
+
+    // Esc pops Radar -> L2
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('网段扫描'), findsNothing);
+    expect(find.text('外观主题'), findsOneWidget);
+
+    // Open language dialog on L2; Esc closes dialog only
+    await tester.ensureVisible(find.text('语言'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('语言'));
+    await tester.pumpAndSettle();
+    expect(find.text('English'), findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('English'), findsNothing);
+    expect(find.text('外观主题'), findsOneWidget);
+
+    // Esc pops L2 -> Home
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('外观主题'), findsNothing);
+    expect(find.byTooltip('设置'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'compact 920x640 desktop layout renders split view and settings without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(920, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final controller = _buildTestController();
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('设置'), findsOneWidget);
+    expect(find.byType(VerticalDivider), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('完全免费且开源 · 暂未上架任何应用商店'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

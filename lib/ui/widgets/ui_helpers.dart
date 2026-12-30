@@ -1,9 +1,84 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../models/device.dart';
 import '../../state/app_controller.dart';
+
+/// Pops the current route when pressing Escape on desktop, only if this route
+/// is the topmost modal route (so dialogs and popup menus still consume Esc).
+class DesktopEscapePopScope extends StatefulWidget {
+  const DesktopEscapePopScope({
+    super.key,
+    required this.child,
+    this.enabled,
+  });
+
+  final Widget child;
+  final bool? enabled;
+
+  @override
+  State<DesktopEscapePopScope> createState() => _DesktopEscapePopScopeState();
+}
+
+class _DesktopEscapePopScopeState extends State<DesktopEscapePopScope> {
+  bool _registered = false;
+
+  bool get _isEnabled =>
+      widget.enabled ??
+      (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+
+  @override
+  void initState() {
+    super.initState();
+    _syncHandler();
+  }
+
+  @override
+  void didUpdateWidget(covariant DesktopEscapePopScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncHandler();
+  }
+
+  @override
+  void dispose() {
+    if (_registered) {
+      HardwareKeyboard.instance.removeHandler(_handleKey);
+      _registered = false;
+    }
+    super.dispose();
+  }
+
+  void _syncHandler() {
+    final shouldRegister = _isEnabled;
+    if (shouldRegister && !_registered) {
+      HardwareKeyboard.instance.addHandler(_handleKey);
+      _registered = true;
+    } else if (!shouldRegister && _registered) {
+      HardwareKeyboard.instance.removeHandler(_handleKey);
+      _registered = false;
+    }
+  }
+
+  bool _handleKey(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape ||
+        !mounted) {
+      return false;
+    }
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent || !route.canPop) {
+      return false;
+    }
+    Navigator.of(context).maybePop();
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
 
 /// Shared transparent edge-to-edge system bar overlay matching theme brightness.
 SystemUiOverlayStyle systemOverlayStyleFor(BuildContext context) {

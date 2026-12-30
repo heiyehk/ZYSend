@@ -85,7 +85,92 @@ class PendingSharePayload {
   }
 }
 
-/// Zero-plugin native bridge backed by `MethodChannel("com.zy.zysend/platform")`.
+enum TaskbarProgressState { none, normal, indeterminate, error }
+
+class NotificationActionButton {
+  const NotificationActionButton({
+    required this.id,
+    required this.label,
+  });
+
+  final String id;
+  final String label;
+
+  Map<String, String> toMap() => {'id': id, 'label': label};
+}
+
+class SystemNotificationRequest {
+  const SystemNotificationRequest({
+    required this.id,
+    required this.category,
+    required this.title,
+    required this.body,
+    this.subText,
+    this.progress,
+    this.ongoing = false,
+    this.silent = false,
+    this.actions = const <NotificationActionButton>[],
+    this.payload = const <String, String>{},
+  });
+
+  final String id;
+  final String category;
+  final String title;
+  final String body;
+  final String? subText;
+  final int? progress;
+  final bool ongoing;
+  final bool silent;
+  final List<NotificationActionButton> actions;
+  final Map<String, String> payload;
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'category': category,
+        'title': title,
+        'body': body,
+        if (subText != null && subText!.isNotEmpty) 'subText': subText,
+        if (progress != null) 'progress': progress,
+        'ongoing': ongoing,
+        'silent': silent,
+        'actions': actions.map((a) => a.toMap()).toList(),
+        'payload': payload,
+      };
+}
+
+class NotificationActionEvent {
+  const NotificationActionEvent({
+    required this.notificationId,
+    required this.actionId,
+    this.payload = const <String, String>{},
+  });
+
+  final String notificationId;
+  final String actionId;
+  final Map<String, String> payload;
+
+  static NotificationActionEvent? fromDynamic(dynamic raw) {
+    if (raw is! Map) return null;
+    final notificationId = (raw['notificationId'] as String?) ?? '';
+    final actionId = (raw['actionId'] as String?) ?? 'open';
+    final rawPayload = raw['payload'];
+    final payload = <String, String>{};
+    if (rawPayload is Map) {
+      rawPayload.forEach((key, value) {
+        if (key is String && value != null) {
+          payload[key] = value.toString();
+        }
+      });
+    }
+    return NotificationActionEvent(
+      notificationId: notificationId,
+      actionId: actionId,
+      payload: payload,
+    );
+  }
+}
+
+/// Zero-plugin native bridge backed by `MethodChannel("io.github.heiyehk.zysend/platform")`.
 ///
 /// Implemented in `MainActivity.kt` (Android) and `flutter_window.cpp` (Windows)
 /// so the project builds without Windows Developer Mode plugin symlinks.
@@ -94,20 +179,27 @@ class PlatformBridge {
     _channel.setMethodCallHandler(_handleNativeCall);
   }
 
-  static const _channel = MethodChannel('com.zy.zysend/platform');
+  static const _channel = MethodChannel('io.github.heiyehk.zysend/platform');
 
   final Directory? _appDataDirOverride;
   final StreamController<List<String>> _droppedFilesController =
       StreamController<List<String>>.broadcast();
   final StreamController<PendingSharePayload> _incomingShareController =
       StreamController<PendingSharePayload>.broadcast();
+  final StreamController<NotificationActionEvent>
+      _notificationActionController =
+      StreamController<NotificationActionEvent>.broadcast();
 
   Stream<List<String>> get onFilesDropped => _droppedFilesController.stream;
   Stream<PendingSharePayload> get onIncomingShare =>
       _incomingShareController.stream;
+  Stream<NotificationActionEvent> get onNotificationAction =>
+      _notificationActionController.stream;
 
   bool get isAndroid => Platform.isAndroid;
   bool get isWindows => Platform.isWindows;
+  bool get isMacOS => Platform.isMacOS;
+  bool get isLinux => Platform.isLinux;
   bool get isDesktop =>
       Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
@@ -135,6 +227,11 @@ class PlatformBridge {
         if (files.isNotEmpty && !_incomingShareController.isClosed) {
           _incomingShareController.add(PendingSharePayload(files: files));
         }
+      }
+    } else if (call.method == 'onNotificationAction') {
+      final event = NotificationActionEvent.fromDynamic(call.arguments);
+      if (event != null && !_notificationActionController.isClosed) {
+        _notificationActionController.add(event);
       }
     }
     return null;
@@ -185,6 +282,72 @@ class PlatformBridge {
   void dispose() {
     _droppedFilesController.close();
     _incomingShareController.close();
+    _notificationActionController.close();
+  }
+
+  Future<bool> requestNotificationPermission() async {
+    try {
+      return (await _channel.invokeMethod<bool>(
+            'requestNotificationPermission',
+          )) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<NotificationActionEvent?> consumePendingNotificationAction() async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>(
+        'consumePendingNotificationAction',
+      );
+      return NotificationActionEvent.fromDynamic(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> showNotification(SystemNotificationRequest request) async {
+    try {
+      return (await _channel.invokeMethod<bool>(
+            'showNotification',
+            request.toMap(),
+          )) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> cancelNotification(String id) async {
+    if (id.isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>('cancelNotification', {'id': id});
+    } catch (_) {
+      // Ignore platforms without notification backend.
+    }
+  }
+
+  Future<void> updateTaskbarProgress({
+    required TaskbarProgressState state,
+    int progress = 0,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>('updateTaskbarProgress', {
+        'state': state.name,
+        'progress': progress.clamp(0, 100),
+      });
+    } catch (_) {
+      // Ignore platforms without taskbar/dock progress integration.
+    }
+  }
+
+  Future<void> bringToFront() async {
+    try {
+      await _channel.invokeMethod<void>('bringToFront');
+    } catch (_) {
+      // Ignore unsupported environments.
+    }
   }
 
   Future<PendingSharePayload?> consumePendingShare() async {

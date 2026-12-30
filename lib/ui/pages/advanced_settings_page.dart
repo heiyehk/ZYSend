@@ -72,7 +72,8 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
             'New-NetFirewallRule -DisplayName "ZYSend TCP" -Direction Inbound -Protocol TCP -LocalPort $port -Profile Any -Action Allow; '
             'New-NetFirewallRule -DisplayName "ZYSend UDP" -Direction Inbound -Protocol UDP -LocalPort $port -Profile Any -Action Allow';
 
-        return AnnotatedRegion<SystemUiOverlayStyle>(
+        return DesktopEscapePopScope(
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
           value: overlay,
           child: Scaffold(
             appBar: AppBar(title: Text(l10n.advancedSettingsTitle)),
@@ -362,6 +363,7 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
               ],
             ),
           ),
+        ),
         );
       },
     );

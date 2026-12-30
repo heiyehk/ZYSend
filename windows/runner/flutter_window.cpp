@@ -25,6 +25,7 @@ using Microsoft::WRL::ComPtr;
 
 constexpr ULONG_PTR kCopyDataShareFiles = 0x5A595344;
 constexpr UINT kMsgFirewallDone = WM_APP + 101;
+constexpr UINT kMsgNotificationAction = WM_APP + 102;
 
 std::wstring Utf16FromUtf8(const std::string& utf8) {
   if (utf8.empty()) {
@@ -951,6 +952,7 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   SetupPlatformChannel();
+  notification_manager_.Initialize(GetHandle(), kMsgNotificationAction);
   ::DragAcceptFiles(GetHandle(), TRUE);
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -965,7 +967,7 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::SetupPlatformChannel() {
   platform_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          flutter_controller_->engine()->messenger(), "com.zy.zysend/platform",
+          flutter_controller_->engine()->messenger(), "io.github.heiyehk.zysend/platform",
           &flutter::StandardMethodCodec::GetInstance());
 
   platform_channel_->SetMethodCallHandler(
@@ -1179,11 +1181,122 @@ void FlutterWindow::HandleMethodCall(
     return;
   }
 
+  if (method == "requestNotificationPermission") {
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "consumePendingNotificationAction") {
+    result->Success();
+    return;
+  }
+
+  if (method == "showNotification") {
+    NotificationPayload payload;
+    const auto* map = std::get_if<flutter::EncodableMap>(call.arguments());
+    if (map == nullptr) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    payload.id = LookupStringArg(call, "id").value_or("");
+    payload.category = LookupStringArg(call, "category").value_or("chat_message");
+    payload.title = LookupStringArg(call, "title").value_or("ZYSend");
+    payload.body = LookupStringArg(call, "body").value_or("");
+    payload.sub_text = LookupStringArg(call, "subText").value_or("");
+    payload.ongoing = LookupBoolArg(call, "ongoing", false);
+    payload.silent = LookupBoolArg(call, "silent", false);
+
+    auto prog_it = map->find(flutter::EncodableValue("progress"));
+    if (prog_it != map->end()) {
+      if (const auto* v32 = std::get_if<int32_t>(&prog_it->second)) {
+        payload.has_progress = true;
+        payload.progress = *v32;
+      } else if (const auto* v64 = std::get_if<int64_t>(&prog_it->second)) {
+        payload.has_progress = true;
+        payload.progress = static_cast<int>(*v64);
+      }
+    }
+
+    auto act_it = map->find(flutter::EncodableValue("actions"));
+    if (act_it != map->end()) {
+      if (const auto* list = std::get_if<flutter::EncodableList>(&act_it->second)) {
+        for (const auto& item : *list) {
+          const auto* act_map = std::get_if<flutter::EncodableMap>(&item);
+          if (act_map == nullptr) {
+            continue;
+          }
+          std::string act_id;
+          std::string act_label;
+          auto id_it = act_map->find(flutter::EncodableValue("id"));
+          if (id_it != act_map->end()) {
+            if (const auto* s = std::get_if<std::string>(&id_it->second)) {
+              act_id = *s;
+            }
+          }
+          auto lbl_it = act_map->find(flutter::EncodableValue("label"));
+          if (lbl_it != act_map->end()) {
+            if (const auto* s = std::get_if<std::string>(&lbl_it->second)) {
+              act_label = *s;
+            }
+          }
+          if (!act_id.empty() && !act_label.empty()) {
+            payload.actions.push_back(NotificationActionSpec{act_id, act_label});
+          }
+        }
+      }
+    }
+
+    auto data_it = map->find(flutter::EncodableValue("payload"));
+    if (data_it != map->end()) {
+      if (const auto* pmap = std::get_if<flutter::EncodableMap>(&data_it->second)) {
+        for (const auto& kv : *pmap) {
+          const auto* k = std::get_if<std::string>(&kv.first);
+          const auto* v = std::get_if<std::string>(&kv.second);
+          if (k != nullptr && v != nullptr) {
+            payload.payload.emplace_back(*k, *v);
+          }
+        }
+      }
+    }
+
+    if (payload.id.empty()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    bool ok = notification_manager_.ShowNotification(payload);
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+
+  if (method == "cancelNotification") {
+    auto id = LookupStringArg(call, "id");
+    if (id.has_value() && !id->empty()) {
+      notification_manager_.CancelNotification(*id);
+    }
+    result->Success();
+    return;
+  }
+
+  if (method == "updateTaskbarProgress") {
+    std::string state = LookupStringArg(call, "state").value_or("none");
+    int progress = LookupIntArg(call, "progress", 0);
+    notification_manager_.UpdateTaskbarProgress(state, progress);
+    result->Success();
+    return;
+  }
+
+  if (method == "bringToFront") {
+    notification_manager_.BringToFront();
+    result->Success();
+    return;
+  }
+
   result->NotImplemented();
 }
 
 void FlutterWindow::OnDestroy() {
   pending_firewall_result_.reset();
+  notification_manager_.Shutdown();
   platform_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -1206,6 +1319,37 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case kMsgNotificationAction: {
+      std::unique_ptr<NotificationActionCallbackData> cb(
+          reinterpret_cast<NotificationActionCallbackData*>(lparam));
+      if (cb) {
+        try {
+          if (cb->action_id == "open") {
+            notification_manager_.BringToFront();
+          }
+          if (platform_channel_) {
+            flutter::EncodableMap payload_map;
+            for (const auto& kv : cb->payload) {
+              payload_map[flutter::EncodableValue(kv.first)] =
+                  flutter::EncodableValue(kv.second);
+            }
+            flutter::EncodableMap event;
+            event[flutter::EncodableValue("notificationId")] =
+                flutter::EncodableValue(cb->notification_id);
+            event[flutter::EncodableValue("actionId")] =
+                flutter::EncodableValue(cb->action_id);
+            event[flutter::EncodableValue("payload")] =
+                flutter::EncodableValue(payload_map);
+            platform_channel_->InvokeMethod(
+                "onNotificationAction",
+                std::make_unique<flutter::EncodableValue>(event));
+          }
+        } catch (...) {
+          // Keep noexcept contract on window procedure.
+        }
+      }
+      return 0;
+    }
     case kMsgFirewallDone: {
       if (pending_firewall_result_) {
         auto res = std::move(pending_firewall_result_);

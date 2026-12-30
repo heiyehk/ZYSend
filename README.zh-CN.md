@@ -11,6 +11,12 @@
   </p>
 </div>
 
+<p align="center">
+  <img src="docs/screenshots/desktop-zh.png" width="68%" alt="ZYSend 桌面端（浅色）" />
+  &nbsp;
+  <img src="docs/screenshots/mobile-zh.png" width="23.5%" alt="ZYSend 移动端（深色）" />
+</p>
+
 参考 LocalSend 做的局域网传输工具。主要解决两个问题：`192.168.0.x` 和 `192.168.1.x` 这类跨网段设备搜不到但其实能直连；文本消息直接走聊天气泡，不用再收 `.txt` 文件。
 
 ## 功能
@@ -18,17 +24,20 @@
 - UDP 组播/广播（`224.0.0.168:53318`）之外，会自动扫描相邻 `/24` 网段，也支持自定义 CIDR、IP 段和直连 IP。
 - 双层路由只有单向能连通时，复用同一条加密 WebSocket 双向发消息和文件；HTTP 副连接被代理或防火墙拦住时自动走 WebSocket 分块传输。
 - 首次启动在本地生成自签名 ECDSA P-256 证书，通信走 HTTPS/WSS，按 SHA-256 指纹校验设备。
-- 对话式消息，支持链接点击、拖放、`Ctrl+V` 和输入框右键粘贴文本、截图与文件，保留本地聊天记录。
+- 对话式消息，显示发送时间，支持链接点击、多文件暂存与文字组合发送、拖放、`Ctrl+V` 和输入框右键粘贴、5 分钟内撤回，以及断连/失败后一键重发。
 - 设备本地备注名（仅自己可见），对话列表桌面右键 / 手机长按呼出更多菜单，图片和文件支持右键复制、打开和定位目录。
-- 三种接收方式：关闭（未配对设备弹窗确认，默认）、白名单、默认接收。
+- 两种接收方式：**仅白名单（默认）**（白名单设备自动接收，其他设备确认后接收）与 **全部接收**。
+- 原生系统通知与进度适配：Android 通知栏进度条与接收/信任/拒绝按钮，Windows 原生 Toast 通知按钮与任务栏进度条，macOS 通知中心与 Dock 进度条，Linux D-Bus 通知。
 - Android 支持系统分享面板（`SEND` / `SEND_MULTIPLE`）、保存到 `Download/ZYSend`、APK 安装权限引导。
-- Windows 支持右键「发送到 → ZYSend」、防火墙状态检测与一键放行，用户级安装包无需管理员权限。
+- Windows 支持右键「发送到 → ZYSend」、防火墙状态检测与一键放行，用户级安装包无需管理员权限；桌面默认紧凑窗口 `920×640`，设置二级/三级页支持 `Esc` 返回上一页。
 - 支持 11 种语言（跟随系统、简中、繁中、英、日、韩、西、法、德、葡、俄、阿拉伯语），随机昵称随语言切换。
 - 设置底部可直接检查 GitHub Releases 更新。只依赖纯 Dart 包，没有第三方原生 Flutter 插件。
 
 ## 下载
 
-安装包在 [Releases](https://github.com/heiyehk/ZYSend/releases) 页面：
+ZYSend **完全免费且开源，暂未上架任何应用市场**，[GitHub Releases](https://github.com/heiyehk/ZYSend/releases) 是唯一官方下载渠道。
+
+全平台统一包名为 `io.github.heiyehk.zysend`。Android 用户如从 `0.0.5` 及更早版本升级，请先卸载旧的 `com.zy.zysend` 安装包。
 
 | 文件 | 平台 | 说明 |
 | --- | --- | --- |
@@ -61,7 +70,7 @@ flutter build linux --release
 Windows NSIS 安装包（需要 NSIS 3.x）：
 
 ```powershell
-makensis /INPUTCHARSET UTF8 /DAPP_VERSION=0.0.5 installer\zysend.nsi
+makensis /INPUTCHARSET UTF8 /DAPP_VERSION=0.0.6 installer\zysend.nsi
 ```
 
 ## 许可协议

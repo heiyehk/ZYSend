@@ -69,7 +69,8 @@ class _SubnetRadarPageState extends State<SubnetRadarPage> {
         final suggested = controller.suggestedAdjacentSubnets;
         final peers = controller.sortedPeers;
 
-        return AnnotatedRegion<SystemUiOverlayStyle>(
+        return DesktopEscapePopScope(
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
           value: overlay,
           child: Scaffold(
             appBar: AppBar(
@@ -401,6 +402,7 @@ class _SubnetRadarPageState extends State<SubnetRadarPage> {
         ],
       ),
     ),
+        ),
         );
       },
     );

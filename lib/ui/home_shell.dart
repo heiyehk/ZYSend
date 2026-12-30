@@ -30,7 +30,7 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
-  static const double _desktopBreakpoint = 760;
+  static const double _desktopBreakpoint = 720;
   String? _activeMobileChatPeerId;
   bool _isHandlingPaste = false;
   bool _incomingDialogOpen = false;
@@ -310,12 +310,27 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    final isResumed = state == AppLifecycleState.resumed;
+    widget.controller.setAppForeground(isResumed);
+    if (isResumed) {
       widget.controller.onAppResumed();
     }
   }
 
   void _handleControllerUpdate() {
+    final openPeerId = widget.controller.consumePendingOpenPeerId();
+    if (openPeerId != null && mounted) {
+      final peer = widget.controller.peerById(openPeerId);
+      if (peer != null) {
+        final route = ModalRoute.of(context);
+        if (route != null && !route.isCurrent) {
+          Navigator.of(context).popUntil((r) => r.isFirst);
+        }
+        final isDesktop =
+            MediaQuery.sizeOf(context).width >= _desktopBreakpoint;
+        unawaited(_openPeerChat(peer, isDesktop: isDesktop));
+      }
+    }
     if (widget.controller.pendingShare != null && mounted) {
       final route = ModalRoute.of(context);
       if (route != null && !route.isCurrent) {
@@ -443,7 +458,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       body: Row(
         children: [
           SizedBox(
-            width: 320,
+            width: 280,
             child: Material(
               color: theme.colorScheme.surface,
               child: DeviceListPanel(

@@ -11,6 +11,12 @@
   </p>
 </div>
 
+<p align="center">
+  <img src="docs/screenshots/desktop-en.png" width="68%" alt="ZYSend Desktop (Light)" />
+  &nbsp;
+  <img src="docs/screenshots/mobile-en.png" width="23.5%" alt="ZYSend Mobile (Dark)" />
+</p>
+
 Inspired by LocalSend, built to work across separate LAN subnets (like `192.168.0.x` and `192.168.1.x`) where multicast is blocked but TCP still reaches. Text messages go through a chat view instead of saving `.txt` files.
 
 ## Features
@@ -18,17 +24,20 @@ Inspired by LocalSend, built to work across separate LAN subnets (like `192.168.
 - Scans adjacent `/24` subnets automatically alongside UDP multicast/broadcast (`224.0.0.168:53318`), plus custom CIDR/IP ranges and direct IP connect.
 - Works over a single encrypted WebSocket when only one side can dial out (double NAT), with HTTPS pull/push and WebSocket chunked streaming fallback.
 - Generates a self-signed ECDSA P-256 certificate on first launch and pins peer SHA-256 fingerprints over HTTPS/WSS.
-- Chat timeline with clickable links, `Ctrl+V` / right-click paste for text, screenshots, and files, drag-and-drop, and per-device history.
+- Chat timeline with timestamps, clickable links, staged multi-file + text combined sending, `Ctrl+V` / right-click paste for text, screenshots, and files, drag-and-drop, 5-minute recall, and one-click resend on disconnect or failure.
 - Local-only peer renaming, right-click (desktop) / long-press (Android) menus on the conversation list, and right-click copy for images and files.
-- Three receive modes: prompt for unpaired devices (default), whitelist, or auto-accept.
+- Two receive modes: **Whitelist only (default)**, which auto-accepts whitelisted devices and prompts for others, and **Accept all**.
+- Native notifications and progress: Android notification progress bar with Accept / Trust / Decline actions, Windows Toast notifications with buttons and taskbar progress, macOS Notification Center with Dock progress, and Linux D-Bus notifications.
 - Android system share menu (`SEND` / `SEND_MULTIPLE`), `Download/ZYSend` saving, and APK install-permission guidance.
-- Windows right-click "Send to → ZYSend", firewall status check with one-click allow, and per-user installer (no admin prompt).
+- Windows right-click "Send to → ZYSend", firewall status check with one-click allow, per-user installer (no admin prompt), compact `920×640` default window, and `Esc` back navigation in settings pages.
 - 11 languages (Follow System, zh, zh-Hant, en, ja, ko, es, fr, de, pt, ru, ar) with matching random device names.
 - Built-in update check against GitHub Releases. Pure Dart dependencies only, no third-party native Flutter plugins.
 
 ## Downloads
 
-Get installers from [Releases](https://github.com/heiyehk/ZYSend/releases):
+ZYSend is **completely free and open-source** and **not listed on any app store**. [GitHub Releases](https://github.com/heiyehk/ZYSend/releases) is the only official source.
+
+The official package ID across platforms is `io.github.heiyehk.zysend`. Android users upgrading from `0.0.5` or earlier should uninstall the older `com.zy.zysend` build first.
 
 | File | Platform | Notes |
 | --- | --- | --- |
@@ -61,7 +70,7 @@ flutter build linux --release
 Windows NSIS installer (requires NSIS 3.x):
 
 ```powershell
-makensis /INPUTCHARSET UTF8 /DAPP_VERSION=0.0.5 installer\zysend.nsi
+makensis /INPUTCHARSET UTF8 /DAPP_VERSION=0.0.6 installer\zysend.nsi
 ```
 
 ## License

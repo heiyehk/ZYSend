@@ -203,7 +203,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     ? l10n.firewallPublicSubtitle
                     : l10n.firewallBlockedSubtitle));
 
-        return AnnotatedRegion<SystemUiOverlayStyle>(
+        return DesktopEscapePopScope(
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
           value: overlay,
           child: Scaffold(
             appBar: AppBar(title: Text(l10n.settings)),
@@ -640,6 +641,15 @@ class _SettingsPageState extends State<SettingsPage> {
                         ],
                       ),
                       const SizedBox(height: 8),
+                      Text(
+                        l10n.openSourceNotice,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.mutedText,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
                       InkWell(
                         borderRadius: BorderRadius.circular(6),
                         onTap: () => controller.platformBridge
@@ -697,6 +707,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     ),
+        ),
         );
       },
     );

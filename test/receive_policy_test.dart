@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,49 @@ import 'package:zysend/models/device.dart';
 import 'package:zysend/services/discovery_service.dart';
 import 'package:zysend/services/storage_service.dart';
 import 'package:zysend/state/app_controller.dart';
+
+class _FakeNotificationBridge extends PlatformBridge {
+  _FakeNotificationBridge({super.appDataDirOverride});
+
+  final StreamController<NotificationActionEvent> _actionController =
+      StreamController<NotificationActionEvent>.broadcast();
+  final List<SystemNotificationRequest> shown = [];
+  final List<String> cancelledIds = [];
+  final List<({TaskbarProgressState state, int progress})> taskbarUpdates = [];
+
+  @override
+  Stream<NotificationActionEvent> get onNotificationAction =>
+      _actionController.stream;
+
+  void emitAction(NotificationActionEvent event) {
+    _actionController.add(event);
+  }
+
+  @override
+  Future<bool> showNotification(SystemNotificationRequest request) async {
+    shown.add(request);
+    return true;
+  }
+
+  @override
+  Future<void> cancelNotification(String id) async {
+    cancelledIds.add(id);
+  }
+
+  @override
+  Future<void> updateTaskbarProgress({
+    required TaskbarProgressState state,
+    int progress = 0,
+  }) async {
+    taskbarUpdates.add((state: state, progress: progress));
+  }
+
+  @override
+  void dispose() {
+    _actionController.close();
+    super.dispose();
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -578,6 +622,148 @@ void main() {
         controller.settings.copyWith(themeMode: ThemeMode.dark),
       );
       expect(appThemeNotifications, 1);
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      controller.dispose();
+    } finally {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      try {
+        if (await tempRoot.exists()) {
+          await tempRoot.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
+  });
+
+  test('notifications handle background actions, throttled progress, and foreground cleanup',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_notif_');
+    try {
+      final fakeBridge = _FakeNotificationBridge(appDataDirOverride: tempRoot);
+      final peer = PeerDevice(
+        id: 'notif-peer',
+        alias: '远端笔记本',
+        platform: DevicePlatform.windows,
+        ip: '192.168.0.130',
+        port: 53318,
+        discoverySource: DiscoverySource.multicast,
+        isOnline: true,
+        isConnected: true,
+        isPinned: false,
+        lastSeen: DateTime(2026, 12, 31),
+      );
+      final fileMsg = ChatMessage(
+        id: 'notif-file-1',
+        peerId: peer.id,
+        direction: MessageDirection.outgoing,
+        type: MessageType.file,
+        timestamp: DateTime(2026, 12, 31, 2, 0),
+        status: MessageStatus.transferring,
+        transferId: 'tr-notif-1',
+        fileName: 'archive.zip',
+        fileSize: 1000,
+      );
+      final controller = AppController.forTesting(
+        settings: const AppSettings(deviceId: 'self', alias: 'Me'),
+        interfaces: const [],
+        peers: [peer],
+        platformBridge: fakeBridge,
+        conversations: {peer.id: [fileMsg]},
+      );
+
+      // Background incoming unpaired request emits notification with accept/trust/reject.
+      controller.setAppForeground(false);
+      final incomingMsg = ChatMessage(
+        id: 'in-req-1',
+        peerId: peer.id,
+        direction: MessageDirection.incoming,
+        type: MessageType.file,
+        timestamp: DateTime(2026, 12, 31, 2, 1),
+        status: MessageStatus.pendingAccept,
+        transferId: 'tr-in-1',
+        fileName: 'photo.png',
+        fileSize: 4096,
+      );
+      controller.debugSimulateIncomingMessage(incomingMsg);
+      final reqNotif = fakeBridge.shown.firstWhere(
+        (n) => n.category == 'incoming_request',
+      );
+      expect(
+        reqNotif.actions.map((a) => a.id).toList(),
+        ['accept', 'trust', 'reject'],
+      );
+
+      // Clicking "trust" approves & whitelists the peer and cancels the request notification.
+      fakeBridge.emitAction(
+        NotificationActionEvent(
+          notificationId: reqNotif.id,
+          actionId: 'trust',
+          payload: reqNotif.payload,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(controller.isPeerWhitelisted(peer.id), isTrue);
+      expect(controller.pendingIncomingCount, 0);
+      expect(fakeBridge.cancelledIds, contains(reqNotif.id));
+
+      // Background trusted text emits chat_message notification.
+      controller.debugSimulateIncomingMessage(
+        ChatMessage(
+          id: 'in-txt-1',
+          peerId: peer.id,
+          direction: MessageDirection.incoming,
+          type: MessageType.text,
+          timestamp: DateTime(2026, 12, 31, 2, 2),
+          status: MessageStatus.delivered,
+          text: 'hello from background',
+        ),
+      );
+      expect(
+        fakeBridge.shown.any((n) => n.category == 'chat_message'),
+        isTrue,
+      );
+
+      // Rapid progress ticks emit only one throttled notification update.
+      controller.debugSimulateProgressUpdate(
+        peer.id,
+        fileMsg.id,
+        transferredBytes: 200,
+        speedBytesPerSec: 1000,
+      );
+      controller.debugSimulateProgressUpdate(
+        peer.id,
+        fileMsg.id,
+        transferredBytes: 400,
+        speedBytesPerSec: 1000,
+      );
+      final progressNotifs = fakeBridge.shown
+          .where((n) => n.category == 'transfer_progress')
+          .toList();
+      expect(progressNotifs.length, 1);
+      expect(progressNotifs.first.actions.map((a) => a.id).toList(), ['cancel']);
+      expect(
+        fakeBridge.taskbarUpdates.any((u) => u.state == TaskbarProgressState.normal),
+        isTrue,
+      );
+
+      // Completing transfer cancels progress notification, shows transfer_done, and resets taskbar.
+      controller.debugSimulateTransferStatus(
+        peer.id,
+        fileMsg.id,
+        status: MessageStatus.completed,
+        transferredBytes: 1000,
+      );
+      expect(fakeBridge.cancelledIds, contains('xfer_${fileMsg.id}'));
+      expect(
+        fakeBridge.shown.any((n) => n.category == 'transfer_done'),
+        isTrue,
+      );
+      expect(fakeBridge.taskbarUpdates.last.state, TaskbarProgressState.none);
+
+      // Returning to foreground clears passive notifications.
+      controller.setAppForeground(true);
+      expect(fakeBridge.cancelledIds, contains('done_${fileMsg.id}'));
+      expect(fakeBridge.cancelledIds, contains('msg_${peer.id}'));
 
       await Future<void>.delayed(const Duration(milliseconds: 120));
       controller.dispose();

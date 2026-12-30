@@ -8,6 +8,7 @@
 
 #include <memory>
 
+#include "notifications.h"
 #include "win32_window.h"
 
 // A window that hosts a Flutter view and provides native Windows platform
@@ -37,6 +38,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
       pending_firewall_result_;
   int pending_firewall_port_ = 53318;
+  WindowsNotificationManager notification_manager_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
