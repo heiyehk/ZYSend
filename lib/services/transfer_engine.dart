@@ -118,6 +118,58 @@ class _IncomingTransfer {
   Timer? pushStartTimer;
 }
 
+class _ProgressReporter {
+  _ProgressReporter({
+    required this.peerId,
+    required this.messageId,
+    required this.onEmit,
+    this.transferId,
+    this.conn,
+  }) : _startMs = DateTime.now().millisecondsSinceEpoch {
+    _lastEmitMs = _startMs;
+  }
+
+  final String peerId;
+  final String messageId;
+  final String? transferId;
+  final _PeerConnection? conn;
+  final void Function(
+    String peerId,
+    String messageId, {
+    MessageStatus? status,
+    int? transferredBytes,
+    double? speedBytesPerSec,
+  })? onEmit;
+
+  final int _startMs;
+  late int _lastEmitMs;
+  int bytes = 0;
+
+  void add(int delta) {
+    bytes += delta;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs - _lastEmitMs < 150) return;
+    _lastEmitMs = nowMs;
+    final speed = bytes / ((nowMs - _startMs) / 1000).clamp(0.001, 1e9);
+    onEmit?.call(
+      peerId,
+      messageId,
+      status: MessageStatus.transferring,
+      transferredBytes: bytes,
+      speedBytesPerSec: speed,
+    );
+    if (transferId != null) {
+      conn?.sendJson({
+        'type': 'file_progress',
+        'transferId': transferId,
+        'messageId': messageId,
+        'transferredBytes': bytes,
+        'speedBytesPerSec': speed,
+      });
+    }
+  }
+}
+
 /// Duplex HTTPS/WSS server and client engine.
 ///
 /// Reuses a single pinned WebSocket per peer so asymmetric (double-NAT) setups
@@ -217,6 +269,41 @@ class TransferEngine {
     }
   }
 
+  void _disposeOutgoing(_OutgoingOffer offer) {
+    offer.cancelled = true;
+    offer.acceptedOrTerminal = true;
+    offer.activeUploadClient?.close(force: true);
+    final ack = _pendingWsChunkAcks.remove(offer.transferId);
+    if (ack != null && !ack.isCompleted) ack.complete(false);
+    final offerAck = _pendingFileOfferAcks.remove(offer.transferId);
+    if (offerAck != null && !offerAck.isCompleted) offerAck.complete(false);
+  }
+
+  Future<void> _closeIncomingSinkAndPart(_IncomingTransfer incoming) async {
+    final sink = incoming.wsSink;
+    incoming.wsSink = null;
+    if (sink != null) {
+      try {
+        await sink.close();
+      } catch (_) {}
+    }
+    await _deleteIfExists(incoming.partFile);
+  }
+
+  void _disposeIncoming(
+    _IncomingTransfer incoming, {
+    bool queueCleanup = true,
+  }) {
+    incoming.cancelled = true;
+    incoming.pushStartTimer?.cancel();
+    incoming.pushStartTimer = null;
+    incoming.activeDownloadClient?.close(force: true);
+    if (queueCleanup) {
+      incoming.wsQueue =
+          incoming.wsQueue.then((_) => _closeIncomingSinkAndPart(incoming));
+    }
+  }
+
   /// Fails pending/in-flight transfers for [peerId] when the connection drops.
   void _failPendingTransfersForPeer(String peerId) {
     final staleOffers = _outgoingOffers.values
@@ -224,13 +311,7 @@ class TransferEngine {
         .toList();
     for (final offer in staleOffers) {
       _outgoingOffers.remove(offer.transferId);
-      offer.cancelled = true;
-      offer.acceptedOrTerminal = true;
-      offer.activeUploadClient?.close(force: true);
-      final ack = _pendingWsChunkAcks.remove(offer.transferId);
-      if (ack != null && !ack.isCompleted) ack.complete(false);
-      final offerAck = _pendingFileOfferAcks.remove(offer.transferId);
-      if (offerAck != null && !offerAck.isCompleted) offerAck.complete(false);
+      _disposeOutgoing(offer);
       onMessageUpdated?.call(
         offer.peerId,
         offer.messageId,
@@ -245,20 +326,7 @@ class TransferEngine {
         .toList();
     for (final incoming in staleIncoming) {
       _incomingTransfers.remove(incoming.transferId);
-      incoming.cancelled = true;
-      incoming.pushStartTimer?.cancel();
-      incoming.pushStartTimer = null;
-      incoming.activeDownloadClient?.close(force: true);
-      incoming.wsQueue = incoming.wsQueue.then((_) async {
-        final sink = incoming.wsSink;
-        incoming.wsSink = null;
-        if (sink != null) {
-          try {
-            await sink.close();
-          } catch (_) {}
-        }
-        await _deleteIfExists(incoming.partFile);
-      });
+      _disposeIncoming(incoming);
       if (!incoming.started && incoming.wsReceivedBytes == 0) {
         onIncomingOfferCancelled?.call(incoming.peerId, incoming.messageId);
       } else {
@@ -276,21 +344,7 @@ class TransferEngine {
   void _cancelIncomingForRecall(String? transferId) {
     if (transferId == null || transferId.isEmpty) return;
     final incoming = _incomingTransfers.remove(transferId);
-    if (incoming == null) return;
-    incoming.cancelled = true;
-    incoming.pushStartTimer?.cancel();
-    incoming.pushStartTimer = null;
-    incoming.activeDownloadClient?.close(force: true);
-    incoming.wsQueue = incoming.wsQueue.then((_) async {
-      final sink = incoming.wsSink;
-      incoming.wsSink = null;
-      if (sink != null) {
-        try {
-          await sink.close();
-        } catch (_) {}
-      }
-      await _deleteIfExists(incoming.partFile);
-    });
+    if (incoming != null) _disposeIncoming(incoming);
   }
 
   Future<bool> _checkSocketAlive(_PeerConnection conn) async {
@@ -732,31 +786,21 @@ class TransferEngine {
       clearError: true,
     );
 
-    final startMs = DateTime.now().millisecondsSinceEpoch;
-    var sent = 0;
-    var lastEmitMs = startMs;
+    final reporter = _ProgressReporter(
+      peerId: offer.peerId,
+      messageId: offer.messageId,
+      onEmit: onMessageUpdated,
+    );
 
     try {
-      await for (final chunk in file.openRead()) {
+      final trackedStream = file.openRead().map((chunk) {
         if (offer.cancelled) {
           throw const HttpException('Transfer cancelled');
         }
-        request.response.add(chunk);
-        await request.response.flush();
-        sent += chunk.length;
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
-        if (nowMs - lastEmitMs >= 150) {
-          final elapsedSec = ((nowMs - startMs) / 1000).clamp(0.001, 1e9);
-          onMessageUpdated?.call(
-            offer.peerId,
-            offer.messageId,
-            status: MessageStatus.transferring,
-            transferredBytes: sent,
-            speedBytesPerSec: sent / elapsedSec,
-          );
-          lastEmitMs = nowMs;
-        }
-      }
+        reporter.add(chunk.length);
+        return chunk;
+      });
+      await request.response.addStream(trackedStream);
       await request.response.close();
       offer.completed = true;
       _outgoingOffers.remove(transferId);
@@ -821,9 +865,13 @@ class TransferEngine {
     );
 
     final sink = partFile.openWrite();
-    final startMs = DateTime.now().millisecondsSinceEpoch;
-    var received = 0;
-    var lastEmitMs = startMs;
+    final reporter = _ProgressReporter(
+      peerId: incoming.peerId,
+      messageId: incoming.messageId,
+      transferId: transferId,
+      conn: _connections[incoming.peerId],
+      onEmit: onMessageUpdated,
+    );
 
     try {
       await for (final chunk in request) {
@@ -831,28 +879,9 @@ class TransferEngine {
           throw const HttpException('Transfer cancelled');
         }
         sink.add(chunk);
-        received += chunk.length;
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
-        if (nowMs - lastEmitMs >= 150) {
-          final elapsedSec = ((nowMs - startMs) / 1000).clamp(0.001, 1e9);
-          final speed = received / elapsedSec;
-          onMessageUpdated?.call(
-            incoming.peerId,
-            incoming.messageId,
-            status: MessageStatus.transferring,
-            transferredBytes: received,
-            speedBytesPerSec: speed,
-          );
-          _connections[incoming.peerId]?.sendJson({
-            'type': 'file_progress',
-            'transferId': transferId,
-            'messageId': incoming.messageId,
-            'transferredBytes': received,
-            'speedBytesPerSec': speed,
-          });
-          lastEmitMs = nowMs;
-        }
+        reporter.add(chunk.length);
       }
+      final received = reporter.bytes;
       await sink.flush();
       await sink.close();
 
@@ -891,6 +920,7 @@ class TransferEngine {
         ..write(jsonEncode({'status': 'completed', 'bytes': received}));
       await request.response.close();
     } catch (e) {
+      final received = reporter.bytes;
       try {
         await sink.close();
       } catch (_) {}
@@ -1528,18 +1558,9 @@ class TransferEngine {
         if (transferId != null) {
           final incoming = _incomingTransfers.remove(transferId);
           if (incoming != null) {
-            incoming.cancelled = true;
-            incoming.pushStartTimer?.cancel();
-            incoming.pushStartTimer = null;
+            _disposeIncoming(incoming, queueCleanup: false);
             incoming.wsQueue = incoming.wsQueue.then((_) async {
-              final sink = incoming.wsSink;
-              incoming.wsSink = null;
-              if (sink != null) {
-                try {
-                  await sink.close();
-                } catch (_) {}
-              }
-              await _deleteIfExists(incoming.partFile);
+              await _closeIncomingSinkAndPart(incoming);
               onMessageUpdated?.call(
                 incoming.peerId,
                 incoming.messageId,
@@ -1558,11 +1579,7 @@ class TransferEngine {
         if (transferId != null) {
           final offer = _outgoingOffers.remove(transferId);
           if (offer != null) {
-            offer.acceptedOrTerminal = true;
-            offer.cancelled = true;
-            offer.activeUploadClient?.close(force: true);
-            final ack = _pendingWsChunkAcks.remove(transferId);
-            if (ack != null && !ack.isCompleted) ack.complete(false);
+            _disposeOutgoing(offer);
             onMessageUpdated?.call(
               offer.peerId,
               offer.messageId,
@@ -1589,11 +1606,7 @@ class TransferEngine {
         if (transferId != null) {
           final offer = _outgoingOffers.remove(transferId);
           if (offer != null) {
-            offer.acceptedOrTerminal = true;
-            offer.cancelled = true;
-            offer.activeUploadClient?.close(force: true);
-            final ack = _pendingWsChunkAcks.remove(transferId);
-            if (ack != null && !ack.isCompleted) ack.complete(false);
+            _disposeOutgoing(offer);
             onMessageUpdated?.call(
               offer.peerId,
               offer.messageId,
@@ -1604,20 +1617,7 @@ class TransferEngine {
           }
           final incoming = _incomingTransfers.remove(transferId);
           if (incoming != null) {
-            incoming.cancelled = true;
-            incoming.pushStartTimer?.cancel();
-            incoming.pushStartTimer = null;
-            incoming.activeDownloadClient?.close(force: true);
-            incoming.wsQueue = incoming.wsQueue.then((_) async {
-              final sink = incoming.wsSink;
-              incoming.wsSink = null;
-              if (sink != null) {
-                try {
-                  await sink.close();
-                } catch (_) {}
-              }
-              await _deleteIfExists(incoming.partFile);
-            });
+            _disposeIncoming(incoming);
             final unstarted = reason == 'offer_expired' ||
                 (!incoming.started && incoming.wsReceivedBytes == 0);
             if (unstarted) {
@@ -1719,17 +1719,19 @@ class TransferEngine {
     }
   }
 
-  Future<bool> sendText(PeerDevice peer, ChatMessage message) async {
-    final text = message.text ?? '';
-    if (text.isEmpty) return false;
+  Future<bool> _ensureConnectedAndTry(
+    PeerDevice peer,
+    Future<bool> Function(_PeerConnection conn) attempt, {
+    bool acceptAliveSocket = false,
+  }) async {
+    Future<bool> tryConn(_PeerConnection conn) async {
+      if (await attempt(conn)) return true;
+      return acceptAliveSocket && await _checkSocketAlive(conn);
+    }
 
     final existing = _connections[peer.id];
     if (existing != null && existing.socket.readyState == WebSocket.open) {
-      if (await _trySendTextOnSocket(existing, message)) {
-        _lastError = null;
-        return true;
-      }
-      // Stale/half-open socket: drop it and try reconnecting cleanly.
+      if (await tryConn(existing)) return true;
       await _dropConnection(peer.id, notify: false);
     }
 
@@ -1742,17 +1744,64 @@ class TransferEngine {
     );
     final fresh = _connections[peer.id];
     if (fresh != null && fresh.socket.readyState == WebSocket.open) {
-      if (await _trySendTextOnSocket(fresh, message)) {
-        _lastError = null;
-        return true;
-      }
+      if (await tryConn(fresh)) return true;
+    }
+    return false;
+  }
+
+  Future<bool> _postPinnedJson(
+    PeerDevice peer,
+    String path,
+    Map<String, dynamic> body, {
+    bool recordError = false,
+  }) async {
+    final client = createPinnedHttpClient(
+      expectedFingerprint:
+          peer.certFingerprint.isNotEmpty ? peer.certFingerprint : null,
+      connectionTimeout: const Duration(seconds: 4),
+    );
+    try {
+      final uri = Uri.parse('https://${peer.ip}:${peer.port}$path');
+      final req = await client.postUrl(uri).timeout(const Duration(seconds: 4));
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode(body));
+      final resp = await req.close().timeout(const Duration(seconds: 5));
+      await resp.drain<void>();
+      return resp.statusCode == HttpStatus.ok;
+    } catch (e) {
+      if (recordError) _lastError = _describeError(e, peer.ip, peer.port);
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<bool> sendText(PeerDevice peer, ChatMessage message) async {
+    final text = message.text ?? '';
+    if (text.isEmpty) return false;
+
+    if (await _ensureConnectedAndTry(
+      peer,
+      (conn) => _trySendTextOnSocket(conn, message),
+    )) {
+      _lastError = null;
+      return true;
     }
 
     // Stateless HTTPS fallback if outbound TCP is reachable.
-    final ok = await _sendHttpTextFallback(peer, message);
-    if (ok) {
-      _lastError = null;
-    }
+    final ok = await _postPinnedJson(
+      peer,
+      '/api/v1/text',
+      {
+        'messageId': message.id,
+        'senderId': _localInfo.id,
+        'sender': _localInfo.toJson(),
+        'text': message.text ?? '',
+        'timestampMs': message.timestamp.millisecondsSinceEpoch,
+      },
+      recordError: true,
+    );
+    if (ok) _lastError = null;
     onMessageUpdated?.call(
       peer.id,
       message.id,
@@ -1762,37 +1811,6 @@ class TransferEngine {
       clearError: ok,
     );
     return ok;
-  }
-
-  Future<bool> _sendHttpTextFallback(
-    PeerDevice peer,
-    ChatMessage message,
-  ) async {
-    final client = createPinnedHttpClient(
-      expectedFingerprint:
-          peer.certFingerprint.isNotEmpty ? peer.certFingerprint : null,
-      connectionTimeout: const Duration(seconds: 4),
-    );
-    try {
-      final uri = Uri.parse('https://${peer.ip}:${peer.port}/api/v1/text');
-      final req = await client.postUrl(uri).timeout(const Duration(seconds: 4));
-      req.headers.contentType = ContentType.json;
-      req.write(jsonEncode({
-        'messageId': message.id,
-        'senderId': _localInfo.id,
-        'sender': _localInfo.toJson(),
-        'text': message.text ?? '',
-        'timestampMs': message.timestamp.millisecondsSinceEpoch,
-      }));
-      final resp = await req.close().timeout(const Duration(seconds: 5));
-      await resp.drain<void>();
-      return resp.statusCode == HttpStatus.ok;
-    } catch (e) {
-      _lastError = _describeError(e, peer.ip, peer.port);
-      return false;
-    } finally {
-      client.close(force: true);
-    }
   }
 
   Future<bool> _trySendFileOfferOnSocket(
@@ -1867,7 +1885,11 @@ class TransferEngine {
     );
     _outgoingOffers[transferId] = offer;
 
-    void markDelivered() {
+    if (await _ensureConnectedAndTry(
+      peer,
+      (conn) => _trySendFileOfferOnSocket(conn, offer, message.timestamp),
+      acceptAliveSocket: true,
+    )) {
       _lastError = null;
       if (!offer.acceptedOrTerminal && !offer.cancelled && !offer.completed) {
         onMessageUpdated?.call(
@@ -1877,40 +1899,7 @@ class TransferEngine {
           clearError: true,
         );
       }
-    }
-
-    final existing = _connections[peer.id];
-    if (existing != null && existing.socket.readyState == WebSocket.open) {
-      if (await _trySendFileOfferOnSocket(existing, offer, message.timestamp)) {
-        markDelivered();
-        return true;
-      }
-      // If peer is alive (e.g. older build without file_offer_ack), keep socket.
-      if (await _checkSocketAlive(existing)) {
-        markDelivered();
-        return true;
-      }
-      // Half-open socket (common after Android file picker pause): reconnect.
-      await _dropConnection(peer.id, notify: false);
-    }
-
-    await connectToPeer(
-      peer.ip,
-      peer.port,
-      expectedFingerprint:
-          peer.certFingerprint.isNotEmpty ? peer.certFingerprint : null,
-      sourceHint: peer.discoverySource,
-    );
-    final fresh = _connections[peer.id];
-    if (fresh != null && fresh.socket.readyState == WebSocket.open) {
-      if (await _trySendFileOfferOnSocket(fresh, offer, message.timestamp)) {
-        markDelivered();
-        return true;
-      }
-      if (await _checkSocketAlive(fresh)) {
-        markDelivered();
-        return true;
-      }
+      return true;
     }
 
     _outgoingOffers.remove(transferId);
@@ -1921,18 +1910,6 @@ class TransferEngine {
       errorMessage: _lastError ?? '对方暂不可达，请确认设备在线或检查防火墙',
     );
     return false;
-  }
-
-  Future<ChatMessage> sendFile(PeerDevice peer, PickedLocalFile file) async {
-    final message = createOutgoingFileMessage(peer, file);
-    final ok = await sendFileMessage(peer, message, file);
-    if (ok) {
-      return message.copyWith(status: MessageStatus.pendingAccept);
-    }
-    return message.copyWith(
-      status: MessageStatus.failed,
-      errorMessage: _lastError ?? '对方暂不可达，请确认设备在线或检查防火墙',
-    );
   }
 
   Future<void> acceptFile(ChatMessage message) async {
@@ -2021,9 +1998,7 @@ class TransferEngine {
     incoming.activeDownloadClient = client;
 
     IOSink? sink;
-    final startMs = DateTime.now().millisecondsSinceEpoch;
     var received = 0;
-    var lastEmitMs = startMs;
 
     try {
       if (debugForceWsFileFallback) {
@@ -2052,33 +2027,21 @@ class TransferEngine {
       incoming.started = true;
 
       sink = partFile.openWrite();
+      final reporter = _ProgressReporter(
+        peerId: incoming.peerId,
+        messageId: incoming.messageId,
+        transferId: incoming.transferId,
+        conn: conn,
+        onEmit: onMessageUpdated,
+      );
       await for (final chunk in resp) {
         if (incoming.cancelled) {
           throw const HttpException('Transfer cancelled');
         }
         sink.add(chunk);
-        received += chunk.length;
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
-        if (nowMs - lastEmitMs >= 150) {
-          final elapsedSec = ((nowMs - startMs) / 1000).clamp(0.001, 1e9);
-          final speed = received / elapsedSec;
-          onMessageUpdated?.call(
-            incoming.peerId,
-            incoming.messageId,
-            status: MessageStatus.transferring,
-            transferredBytes: received,
-            speedBytesPerSec: speed,
-          );
-          conn.sendJson({
-            'type': 'file_progress',
-            'transferId': incoming.transferId,
-            'messageId': incoming.messageId,
-            'transferredBytes': received,
-            'speedBytesPerSec': speed,
-          });
-          lastEmitMs = nowMs;
-        }
+        reporter.add(chunk.length);
       }
+      received = reporter.bytes;
 
       await sink.flush();
       await sink.close();
@@ -2183,9 +2146,11 @@ class TransferEngine {
       clearError: true,
     );
 
-    final startMs = DateTime.now().millisecondsSinceEpoch;
-    var sent = 0;
-    var lastEmitMs = startMs;
+    final reporter = _ProgressReporter(
+      peerId: offer.peerId,
+      messageId: offer.messageId,
+      onEmit: onMessageUpdated,
+    );
 
     try {
       if (debugForceWsFileFallback) {
@@ -2207,19 +2172,7 @@ class TransferEngine {
         if (offer.cancelled) {
           throw const HttpException('Transfer cancelled');
         }
-        sent += chunk.length;
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
-        if (nowMs - lastEmitMs >= 150) {
-          final elapsedSec = ((nowMs - startMs) / 1000).clamp(0.001, 1e9);
-          onMessageUpdated?.call(
-            offer.peerId,
-            offer.messageId,
-            status: MessageStatus.transferring,
-            transferredBytes: sent,
-            speedBytesPerSec: sent / elapsedSec,
-          );
-          lastEmitMs = nowMs;
-        }
+        reporter.add(chunk.length);
         return chunk;
       });
 
@@ -2307,9 +2260,11 @@ class TransferEngine {
       clearError: true,
     );
 
-    final startMs = DateTime.now().millisecondsSinceEpoch;
-    var lastEmitMs = startMs;
-    var sent = 0;
+    final reporter = _ProgressReporter(
+      peerId: offer.peerId,
+      messageId: offer.messageId,
+      onEmit: onMessageUpdated,
+    );
     var seq = 0;
 
     try {
@@ -2341,24 +2296,13 @@ class TransferEngine {
             'data': base64Encode(slice),
             'needAck': needAck,
           });
-          sent += slice.length;
-          final nowMs = DateTime.now().millisecondsSinceEpoch;
-          if (nowMs - lastEmitMs >= 150) {
-            final elapsedSec = ((nowMs - startMs) / 1000).clamp(0.001, 1e9);
-            onMessageUpdated?.call(
-              offer.peerId,
-              offer.messageId,
-              status: MessageStatus.transferring,
-              transferredBytes: sent,
-              speedBytesPerSec: sent / elapsedSec,
-            );
-            lastEmitMs = nowMs;
-          }
+          reporter.add(slice.length);
           if (ackFuture != null && !await ackFuture) {
             throw const HttpException('接收确认超时');
           }
         }
       }
+      final sent = reporter.bytes;
 
       if (offer.cancelled || conn.socket.readyState != WebSocket.open) {
         throw const HttpException('Transfer cancelled or disconnected');
@@ -2413,17 +2357,8 @@ class TransferEngine {
     _IncomingTransfer incoming,
     String errorMessage,
   ) async {
-    incoming.cancelled = true;
-    incoming.pushStartTimer?.cancel();
-    incoming.pushStartTimer = null;
-    final sink = incoming.wsSink;
-    incoming.wsSink = null;
-    if (sink != null) {
-      try {
-        await sink.close();
-      } catch (_) {}
-    }
-    await _deleteIfExists(incoming.partFile);
+    _disposeIncoming(incoming, queueCleanup: false);
+    await _closeIncomingSinkAndPart(incoming);
     _incomingTransfers.remove(incoming.transferId);
     onMessageUpdated?.call(
       incoming.peerId,
@@ -2466,31 +2401,10 @@ class TransferEngine {
   void cancelTransfer(ChatMessage message) {
     final transferId = message.transferId;
     if (transferId != null) {
-      final ack = _pendingWsChunkAcks.remove(transferId);
-      if (ack != null && !ack.isCompleted) ack.complete(false);
       final offer = _outgoingOffers.remove(transferId);
-      if (offer != null) {
-        offer.acceptedOrTerminal = true;
-        offer.cancelled = true;
-        offer.activeUploadClient?.close(force: true);
-      }
+      if (offer != null) _disposeOutgoing(offer);
       final incoming = _incomingTransfers.remove(transferId);
-      if (incoming != null) {
-        incoming.cancelled = true;
-        incoming.pushStartTimer?.cancel();
-        incoming.pushStartTimer = null;
-        incoming.activeDownloadClient?.close(force: true);
-        incoming.wsQueue = incoming.wsQueue.then((_) async {
-          final sink = incoming.wsSink;
-          incoming.wsSink = null;
-          if (sink != null) {
-            try {
-              await sink.close();
-            } catch (_) {}
-          }
-          await _deleteIfExists(incoming.partFile);
-        });
-      }
+      if (incoming != null) _disposeIncoming(incoming);
     }
     _connections[message.peerId]?.sendJson({
       'type': 'file_cancel',
@@ -2534,73 +2448,23 @@ class TransferEngine {
   Future<bool> recallMessage(PeerDevice peer, ChatMessage message) async {
     final transferId = message.transferId;
     if (transferId != null && transferId.isNotEmpty) {
-      final ack = _pendingWsChunkAcks.remove(transferId);
-      if (ack != null && !ack.isCompleted) ack.complete(false);
       final offer = _outgoingOffers.remove(transferId);
-      if (offer != null) {
-        offer.acceptedOrTerminal = true;
-        offer.cancelled = true;
-        offer.activeUploadClient?.close(force: true);
-      }
+      if (offer != null) _disposeOutgoing(offer);
     }
 
-    final existing = _connections[peer.id];
-    if (existing != null && existing.socket.readyState == WebSocket.open) {
-      if (await _trySendRecallOnSocket(existing, message)) {
-        return true;
-      }
-      if (await _checkSocketAlive(existing)) {
-        return true;
-      }
-      await _dropConnection(peer.id, notify: false);
+    if (await _ensureConnectedAndTry(
+      peer,
+      (conn) => _trySendRecallOnSocket(conn, message),
+      acceptAliveSocket: true,
+    )) {
+      return true;
     }
 
-    await connectToPeer(
-      peer.ip,
-      peer.port,
-      expectedFingerprint:
-          peer.certFingerprint.isNotEmpty ? peer.certFingerprint : null,
-      sourceHint: peer.discoverySource,
-    );
-    final fresh = _connections[peer.id];
-    if (fresh != null && fresh.socket.readyState == WebSocket.open) {
-      if (await _trySendRecallOnSocket(fresh, message)) {
-        return true;
-      }
-      if (await _checkSocketAlive(fresh)) {
-        return true;
-      }
-    }
-
-    return _sendHttpRecallFallback(peer, message);
-  }
-
-  Future<bool> _sendHttpRecallFallback(
-    PeerDevice peer,
-    ChatMessage message,
-  ) async {
-    final client = createPinnedHttpClient(
-      expectedFingerprint:
-          peer.certFingerprint.isNotEmpty ? peer.certFingerprint : null,
-      connectionTimeout: const Duration(seconds: 4),
-    );
-    try {
-      final uri = Uri.parse('https://${peer.ip}:${peer.port}/api/v1/recall');
-      final req = await client.postUrl(uri).timeout(const Duration(seconds: 4));
-      req.headers.contentType = ContentType.json;
-      req.write(jsonEncode({
-        'senderId': _localInfo.id,
-        'messageId': message.id,
-        'transferId': message.transferId ?? '',
-      }));
-      final resp = await req.close().timeout(const Duration(seconds: 5));
-      await resp.drain<void>();
-      return resp.statusCode == HttpStatus.ok;
-    } catch (_) {
-      return false;
-    } finally {
-      client.close(force: true);
-    }
+    return _postPinnedJson(peer, '/api/v1/recall', {
+      'senderId': _localInfo.id,
+      'messageId': message.id,
+      'transferId': message.transferId ?? '',
+    });
   }
 
   Future<void> _deleteIfExists(File? file) async {

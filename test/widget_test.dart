@@ -843,7 +843,7 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
 
-    expect(find.text('ZYSend v0.0.4'), findsOneWidget);
+    expect(find.text('ZYSend v0.0.5'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('github.com/heiyehk/ZYSend'), findsOneWidget);
     expect(find.text('Copyright © 2026 heiyehk'), findsOneWidget);

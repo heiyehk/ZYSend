@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_controller.dart';
 import '../widgets/chat_pane.dart';
+import '../widgets/ui_helpers.dart';
 
 class ChatPage extends StatelessWidget {
   const ChatPage({
@@ -17,23 +18,12 @@ class ChatPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final overlay = SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-      systemNavigationBarColor: Colors.transparent,
-      systemNavigationBarIconBrightness:
-          isDark ? Brightness.light : Brightness.dark,
-      systemNavigationBarContrastEnforced: false,
-    );
+    final overlay = systemOverlayStyleFor(context);
 
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
-        final peer = controller.sortedPeers
-            .where((p) => p.id == peerId)
-            .firstOrNull;
+        final peer = controller.peerById(peerId);
         if (peer == null) {
           return AnnotatedRegion<SystemUiOverlayStyle>(
             value: overlay,

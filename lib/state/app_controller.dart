@@ -53,8 +53,7 @@ class AppController extends ChangeNotifier {
     _discovery = DiscoveryService(
       onPeerFound: _handlePeerDiscovered,
       onScanStateChanged: (state) {
-        _scanState = state;
-        notifyListeners();
+        scanStateNotifier.value = state;
       },
     );
   }
@@ -95,9 +94,11 @@ class AppController extends ChangeNotifier {
       onPeerFound: (_) {},
       onScanStateChanged: (_) {},
     );
+    _syncAppThemeLocale();
     for (final peer in peers) {
       _peers[peer.id] = peer;
     }
+    _sortedPeersCache = null;
     if (conversations != null) {
       conversations.forEach((key, value) {
         _conversations[key] = List<ChatMessage>.from(value);
@@ -111,7 +112,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  static const String appVersion = '0.0.4';
+  static const String appVersion = '0.0.5';
 
   final PlatformBridge platformBridge;
   final UpdateService updateService;
@@ -155,7 +156,16 @@ class AppController extends ChangeNotifier {
   final List<IncomingRequest> _pendingIncomingRequests = [];
   final List<String> _diagnosticLogs = [];
   String? _selectedPeerId;
-  ScanState _scanState = const ScanState();
+  List<PeerDevice>? _sortedPeersCache;
+  final Map<String, bool> _fileExistsCache = {};
+  final ValueNotifier<ScanState> scanStateNotifier =
+      ValueNotifier<ScanState>(const ScanState());
+  final ValueNotifier<int> transferTickNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<({ThemeMode themeMode, Locale? locale})>
+      appThemeLocaleNotifier =
+      ValueNotifier<({ThemeMode themeMode, Locale? locale})>(
+    (themeMode: ThemeMode.system, locale: null),
+  );
 
   bool get initialized => _initialized;
   bool get serverRunning => _serverRunning;
@@ -165,9 +175,40 @@ class AppController extends ChangeNotifier {
   List<LocalInterfaceInfo> get interfaces => _interfaces;
   List<String> get localIps => _interfaces.map((e) => e.ip).toList();
   String get saveDirectoryPath => _saveDirectoryPath;
-  ScanState get scanState => _scanState;
+  ScanState get scanState => scanStateNotifier.value;
   String? get selectedPeerId => _selectedPeerId;
   String? get toastMessage => _toastMessage;
+
+  void _syncAppThemeLocale() {
+    final next = (themeMode: _settings.themeMode, locale: resolvedLocale);
+    if (appThemeLocaleNotifier.value != next) {
+      appThemeLocaleNotifier.value = next;
+    }
+  }
+
+  PeerDevice? peerById(String peerId) => _peers[peerId];
+
+  ChatMessage? messageById(String peerId, String messageId) {
+    final list = _conversations[peerId];
+    if (list == null) return null;
+    for (final msg in list) {
+      if (msg.id == messageId) return msg;
+    }
+    return null;
+  }
+
+  bool cachedFileExists(String? path) {
+    if (path == null || path.isEmpty) return false;
+    return _fileExistsCache.putIfAbsent(path, () => File(path).existsSync());
+  }
+
+  void invalidateFileExists([String? path]) {
+    if (path == null) {
+      _fileExistsCache.clear();
+    } else if (path.isNotEmpty) {
+      _fileExistsCache.remove(path);
+    }
+  }
   String get localCertFingerprint => _tlsIdentity?.fingerprint ?? '';
   int get trustedPeerCount => _trustedFingerprints.length;
   String get deviceModel => _deviceModel;
@@ -227,6 +268,8 @@ class AppController extends ChangeNotifier {
   List<String> get suggestedAdjacentSubnets => inferAdjacentSubnets(localIps);
 
   List<PeerDevice> get sortedPeers {
+    final cached = _sortedPeersCache;
+    if (cached != null) return cached;
     final list = _peers.values.toList();
     list.sort((a, b) {
       if (a.isOnline != b.isOnline) return a.isOnline ? -1 : 1;
@@ -235,7 +278,9 @@ class AppController extends ChangeNotifier {
       final bTime = b.lastMessageTime ?? b.lastSeen;
       return bTime.compareTo(aTime);
     });
-    return list;
+    final frozen = List<PeerDevice>.unmodifiable(list);
+    _sortedPeersCache = frozen;
+    return frozen;
   }
 
   List<ChatMessage> messagesFor(String peerId) {
@@ -323,6 +368,7 @@ class AppController extends ChangeNotifier {
     _deviceModel = nativeInfo.deviceModel;
     final systemLocale = WidgetsBinding.instance.platformDispatcher.locale;
     _settings = await _storage.loadSettings(locale: systemLocale);
+    _syncAppThemeLocale();
     _tlsIdentity = await _storage.loadOrCreateTlsIdentity(
       commonName: _settings.alias,
     );
@@ -351,6 +397,7 @@ class AppController extends ChangeNotifier {
     for (final peer in pinned) {
       _peers[peer.id] = peer;
     }
+    _sortedPeersCache = null;
 
     _dropSub = platformBridge.onFilesDropped.listen((paths) {
       unawaited(_handleDroppedFiles(paths));
@@ -475,6 +522,24 @@ class AppController extends ChangeNotifier {
     return trusted == fp;
   }
 
+  Future<PeerDevice?> _connectPeer(
+    PeerDevice peer, {
+    String? expectedFingerprint,
+    DiscoverySource? sourceHint,
+  }) {
+    final engine = _engine;
+    if (engine == null) return Future<PeerDevice?>.value(null);
+    return engine.connectToPeer(
+      peer.ip,
+      peer.port,
+      expectedFingerprint: expectedFingerprint ??
+          (peer.certFingerprint.isNotEmpty
+              ? peer.certFingerprint
+              : _trustedFingerprints[peer.id]),
+      sourceHint: sourceHint ?? peer.discoverySource,
+    );
+  }
+
   void _handlePeerDiscovered(PeerDevice discovered) {
     final trustedOk = _verifyOrTrustPeerFingerprint(discovered);
     _upsertPeer(
@@ -484,16 +549,7 @@ class AppController extends ChangeNotifier {
     if (!trustedOk) return;
     final engine = _engine;
     if (engine != null && !engine.isPeerConnected(discovered.id)) {
-      unawaited(
-        engine.connectToPeer(
-          discovered.ip,
-          discovered.port,
-          expectedFingerprint: discovered.certFingerprint.isNotEmpty
-              ? discovered.certFingerprint
-              : _trustedFingerprints[discovered.id],
-          sourceHint: discovered.discoverySource,
-        ),
-      );
+      unawaited(_connectPeer(discovered));
     }
   }
 
@@ -533,6 +589,7 @@ class AppController extends ChangeNotifier {
       lastSeen: DateTime.now(),
     );
     _peers[updated.id] = next;
+    _sortedPeersCache = null;
     if (_shouldPersistPeer(next)) {
       unawaited(_persistKnownPeers());
     }
@@ -547,6 +604,7 @@ class AppController extends ChangeNotifier {
         isConnected: false,
         isOnline: false,
       );
+      _sortedPeersCache = null;
       changed = true;
     }
     final beforeReqs = _pendingIncomingRequests.length;
@@ -608,8 +666,25 @@ class AppController extends ChangeNotifier {
     _handleIncomingOfferCancelled(peerId, messageId);
   }
 
+  @visibleForTesting
+  void debugSimulateProgressUpdate(
+    String peerId,
+    String messageId, {
+    required int transferredBytes,
+    required double speedBytesPerSec,
+  }) {
+    _handleMessageUpdated(
+      peerId,
+      messageId,
+      status: MessageStatus.transferring,
+      transferredBytes: transferredBytes,
+      speedBytesPerSec: speedBytesPerSec,
+    );
+  }
+
   void _upsertPeer(PeerDevice peer, {bool keepOnlineIfConnected = false}) {
     final existing = _peers[peer.id];
+    _sortedPeersCache = null;
     if (existing == null) {
       _peers[peer.id] = peer;
       notifyListeners();
@@ -667,6 +742,7 @@ class AppController extends ChangeNotifier {
           lastMessagePreview: latest.toPreviewText(),
           lastMessageTime: latest.timestamp,
         );
+        _sortedPeersCache = null;
       }
       unawaited(_persistKnownPeers());
     }
@@ -677,6 +753,7 @@ class AppController extends ChangeNotifier {
     final peer = _peers[peerId];
     final list = _conversations[peerId];
     if (peer == null) return;
+    _sortedPeersCache = null;
     if (list == null || list.isEmpty) {
       _peers[peerId] = peer.copyWith(clearPreview: true, unreadCount: 0);
       unawaited(_persistKnownPeers());
@@ -742,6 +819,7 @@ class AppController extends ChangeNotifier {
         lastMessageTime: message.timestamp,
         unreadCount: (message.isOutgoing || isViewing) ? 0 : peer.unreadCount + 1,
       );
+      _sortedPeersCache = null;
       unawaited(_persistKnownPeers());
     }
 
@@ -972,11 +1050,23 @@ class AppController extends ChangeNotifier {
       clearError: clearError,
     );
     list[idx] = next;
+    if (localPath != null && localPath.isNotEmpty) {
+      invalidateFileExists(localPath);
+    }
     final movedForAccept = prev.isOutgoing &&
         prev.status == MessageStatus.pendingAccept &&
         status == MessageStatus.transferring;
     if (movedForAccept) {
       _moveMessageToEnd(peerId, messageId);
+    }
+
+    final isProgressOnly = prev.status == MessageStatus.transferring &&
+        (status == null || status == MessageStatus.transferring) &&
+        localPath == null &&
+        !movedForAccept;
+    if (isProgressOnly) {
+      transferTickNotifier.value++;
+      return;
     }
 
     final shouldPersist = status != null && status != MessageStatus.transferring;
@@ -1003,6 +1093,7 @@ class AppController extends ChangeNotifier {
       final peer = _peers[peerId];
       if (peer != null && peer.unreadCount > 0) {
         _peers[peerId] = peer.copyWith(unreadCount: 0);
+        _sortedPeersCache = null;
       }
       await _ensureConversationLoaded(peerId);
     }
@@ -1017,6 +1108,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> onAppResumed() async {
     if (!_initialized || !_autoStartNetwork) return;
+    invalidateFileExists();
     await refreshInterfaces();
     if (!_serverRunning) return;
     if (platformBridge.isWindows) {
@@ -1032,16 +1124,7 @@ class AppController extends ChangeNotifier {
           continue;
         }
         if (peer.isPinned || peer.isOnline) {
-          unawaited(
-            engine.connectToPeer(
-              peer.ip,
-              peer.port,
-              expectedFingerprint: peer.certFingerprint.isNotEmpty
-                  ? peer.certFingerprint
-                  : _trustedFingerprints[peer.id],
-              sourceHint: peer.discoverySource,
-            ),
-          );
+          unawaited(_connectPeer(peer));
         }
       }
     }
@@ -1053,14 +1136,7 @@ class AppController extends ChangeNotifier {
     if (peer == null || engine == null || peer.certificateMismatch) {
       return false;
     }
-    final connected = await engine.connectToPeer(
-      peer.ip,
-      peer.port,
-      expectedFingerprint: peer.certFingerprint.isNotEmpty
-          ? peer.certFingerprint
-          : _trustedFingerprints[peer.id],
-      sourceHint: peer.discoverySource,
-    );
+    final connected = await _connectPeer(peer);
     if (connected != null && !connected.certificateMismatch) {
       _upsertPeer(connected, keepOnlineIfConnected: true);
       final name = _peers[peerId]?.displayName ?? connected.alias;
@@ -1126,20 +1202,6 @@ class AppController extends ChangeNotifier {
     if (_pendingShare == null) return;
     _pendingShare = null;
     notifyListeners();
-  }
-
-  Future<void> sendPendingShareToPeer(PeerDevice peer) async {
-    final payload = _pendingShare;
-    if (payload == null || payload.isEmpty) return;
-    _pendingShare = null;
-    notifyListeners();
-    final freshPeer = _peers[peer.id] ?? peer;
-    if (payload.text != null && payload.text!.trim().isNotEmpty) {
-      await sendText(freshPeer, payload.text!);
-    }
-    if (payload.files.isNotEmpty) {
-      await sendPickedFiles(freshPeer, payload.files);
-    }
   }
 
   Future<void> setWindowsSendToEnabled(bool enabled) async {
@@ -1222,8 +1284,7 @@ class AppController extends ChangeNotifier {
 
   @visibleForTesting
   void debugSetScanState(ScanState state) {
-    _scanState = state;
-    notifyListeners();
+    scanStateNotifier.value = state;
   }
 
   Future<PeerDevice> directConnect(String rawInput) async {
@@ -1232,19 +1293,10 @@ class AppController extends ChangeNotifier {
     final trustedOk = _verifyOrTrustPeerFingerprint(peer);
     _upsertPeer(peer.copyWith(certificateMismatch: !trustedOk));
     if (trustedOk) {
-      final engine = _engine;
-      if (engine != null) {
-        final connected = await engine.connectToPeer(
-          peer.ip,
-          peer.port,
-          expectedFingerprint: peer.certFingerprint.isNotEmpty
-              ? peer.certFingerprint
-              : _trustedFingerprints[peer.id],
-          sourceHint: DiscoverySource.manual,
-        );
-        if (connected != null && !connected.certificateMismatch) {
-          _upsertPeer(connected, keepOnlineIfConnected: true);
-        }
+      final connected =
+          await _connectPeer(peer, sourceHint: DiscoverySource.manual);
+      if (connected != null && !connected.certificateMismatch) {
+        _upsertPeer(connected, keepOnlineIfConnected: true);
       }
     }
     await selectPeer(peer.id);
@@ -1257,18 +1309,14 @@ class AppController extends ChangeNotifier {
     _trustedFingerprints[peerId] = peer.certFingerprint.toUpperCase();
     await _storage.saveTrustedFingerprints(_trustedFingerprints);
     _peers[peerId] = peer.copyWith(certificateMismatch: false);
+    _sortedPeersCache = null;
     notifyListeners();
-    final engine = _engine;
-    if (engine != null) {
-      final connected = await engine.connectToPeer(
-        peer.ip,
-        peer.port,
-        expectedFingerprint: peer.certFingerprint,
-        sourceHint: peer.discoverySource,
-      );
-      if (connected != null && !connected.certificateMismatch) {
-        _upsertPeer(connected, keepOnlineIfConnected: true);
-      }
+    final connected = await _connectPeer(
+      peer,
+      expectedFingerprint: peer.certFingerprint,
+    );
+    if (connected != null && !connected.certificateMismatch) {
+      _upsertPeer(connected, keepOnlineIfConnected: true);
     }
     _emitToast(l10n.certificateTrustedToast);
   }
@@ -1488,9 +1536,11 @@ class AppController extends ChangeNotifier {
         _peers[peerId] = peer.copyWith(
           lastMessagePreview: l10n.recalledPreview,
         );
+        _sortedPeersCache = null;
         unawaited(_persistKnownPeers());
       }
     }
+    invalidateFileExists(prev.localPath);
     notifyListeners();
     unawaited(_storage.saveMessages(peerId, list));
   }
@@ -1526,6 +1576,9 @@ class AppController extends ChangeNotifier {
     try {
       final picked = await platformBridge.pickFiles(imagesOnly: imagesOnly);
       if (picked.isEmpty) return;
+      for (final f in picked) {
+        invalidateFileExists(f.path);
+      }
       stageFiles(peer.id, picked);
     } catch (e) {
       _emitToast(l10n.pickFileFailedToast('$e'));
@@ -1533,13 +1586,6 @@ class AppController extends ChangeNotifier {
       _isPreparingFiles = false;
       notifyListeners();
     }
-  }
-
-  Future<void> pickAndSendFiles(
-    PeerDevice peer, {
-    bool imagesOnly = false,
-  }) async {
-    await pickAndStageFiles(peer, imagesOnly: imagesOnly);
   }
 
   Future<void> sendComposedMessage(
@@ -1646,6 +1692,7 @@ class AppController extends ChangeNotifier {
     _peers[peerId] = shouldClear
         ? peer.copyWith(clearLocalAlias: true)
         : peer.copyWith(localAlias: trimmed);
+    _sortedPeersCache = null;
     notifyListeners();
     await _persistKnownPeers();
     _emitToast(
@@ -1657,6 +1704,7 @@ class AppController extends ChangeNotifier {
     final peer = _peers[peerId];
     if (peer == null) return;
     _peers[peerId] = peer.copyWith(isPinned: !peer.isPinned);
+    _sortedPeersCache = null;
     notifyListeners();
     await _persistKnownPeers();
   }
@@ -1664,6 +1712,7 @@ class AppController extends ChangeNotifier {
   Future<void> removeOfflinePeer(String peerId) async {
     final removed = _peers.remove(peerId);
     if (removed == null) return;
+    _sortedPeersCache = null;
     if (_selectedPeerId == peerId) {
       _selectedPeerId = null;
     }
@@ -1681,6 +1730,7 @@ class AppController extends ChangeNotifier {
     final peer = _peers[peerId];
     if (peer != null) {
       _peers[peerId] = peer.copyWith(clearPreview: true, unreadCount: 0);
+      _sortedPeersCache = null;
       await _persistKnownPeers();
     }
     await _storage.deleteMessages(peerId);
@@ -1713,6 +1763,7 @@ class AppController extends ChangeNotifier {
     final saveDirChanged = next.saveDirectory != _settings.saveDirectory;
     final aliasChanged = next.alias != _settings.alias;
     _settings = next;
+    _syncAppThemeLocale();
     notifyListeners();
     await _storage.saveSettings(next);
 
@@ -1731,14 +1782,17 @@ class AppController extends ChangeNotifier {
       if (_serverRunning) {
         await _discovery.startMulticast(localDeviceInfo);
       }
+      notifyListeners();
     } else {
       _engine?.updateLocalInfo(localDeviceInfo);
       if (aliasChanged) {
         _engine?.broadcastLocalProfileUpdate();
       }
       _discovery.announce(localDeviceInfo);
+      if (saveDirChanged) {
+        notifyListeners();
+      }
     }
-    notifyListeners();
   }
 
   Future<void> chooseSaveDirectory() async {
@@ -1756,6 +1810,9 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _dropSub?.cancel();
     _shareSub?.cancel();
+    scanStateNotifier.dispose();
+    transferTickNotifier.dispose();
+    appThemeLocaleNotifier.dispose();
     unawaited(_discovery.dispose());
     unawaited(_engine?.stop());
     unawaited(platformBridge.releaseMulticastLock());

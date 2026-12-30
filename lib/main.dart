@@ -30,12 +30,13 @@ class ZYSendApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: controller.appThemeLocaleNotifier,
       builder: (context, _) {
+        final cfg = controller.appThemeLocaleNotifier.value;
         return MaterialApp(
           title: 'ZYSend',
           debugShowCheckedModeBanner: false,
-          locale: controller.resolvedLocale,
+          locale: cfg.locale,
           supportedLocales: AppLocalizations.supportedLocales,
           localizationsDelegates: const [
             AppLocalizations.delegate,
@@ -45,7 +46,7 @@ class ZYSendApp extends StatelessWidget {
           ],
           theme: AppTheme.light,
           darkTheme: AppTheme.dark,
-          themeMode: controller.settings.themeMode,
+          themeMode: cfg.themeMode,
           home: HomeShell(controller: controller),
         );
       },

@@ -5,6 +5,7 @@ import '../../core/tls_certificate.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
+import '../widgets/ui_helpers.dart';
 
 class AdvancedSettingsPage extends StatefulWidget {
   const AdvancedSettingsPage({
@@ -58,16 +59,7 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final overlay = SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-      systemNavigationBarColor: Colors.transparent,
-      systemNavigationBarIconBrightness:
-          isDark ? Brightness.light : Brightness.dark,
-      systemNavigationBarContrastEnforced: false,
-    );
+    final overlay = systemOverlayStyleFor(context);
 
     return ListenableBuilder(
       listenable: widget.controller,
@@ -198,22 +190,13 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                                   runSpacing: 4,
                                   children: [
                                     TextButton.icon(
-                                      onPressed: () {
-                                        final fp = formatFullFingerprint(
+                                      onPressed: () => copyWithFeedback(
+                                        context,
+                                        formatFullFingerprint(
                                           controller.localCertFingerprint,
-                                        );
-                                        Clipboard.setData(
-                                          ClipboardData(text: fp),
-                                        );
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              l10n.certFingerprintCopied,
-                                            ),
-                                          ),
-                                        );
-                                      },
+                                        ),
+                                        l10n.certFingerprintCopied,
+                                      ),
                                       icon: const Icon(
                                         Icons.copy_rounded,
                                         size: 15,
@@ -301,17 +284,11 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                                 size: 18,
                                 color: colors.mutedText,
                               ),
-                              onTap: () {
-                                Clipboard.setData(
-                                  ClipboardData(text: firewallCmd),
-                                );
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(l10n.firewallCmdCopied),
-                                    duration: const Duration(seconds: 2),
-                                  ),
-                                );
-                              },
+                              onTap: () => copyWithFeedback(
+                                context,
+                                firewallCmd,
+                                l10n.firewallCmdCopied,
+                              ),
                             ),
                           ),
                         ],
@@ -336,22 +313,11 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                                         ),
                                       ),
                                       TextButton.icon(
-                                        onPressed: () {
-                                          Clipboard.setData(
-                                            ClipboardData(
-                                              text: controller.diagnosticLogs
-                                                  .join('\n'),
-                                            ),
-                                          );
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            SnackBar(
-                                              content: Text(l10n.logsCopied),
-                                              duration:
-                                                  const Duration(seconds: 2),
-                                            ),
-                                          );
-                                        },
+                                        onPressed: () => copyWithFeedback(
+                                          context,
+                                          controller.diagnosticLogs.join('\n'),
+                                          l10n.logsCopied,
+                                        ),
                                         icon: const Icon(
                                           Icons.copy_rounded,
                                           size: 15,

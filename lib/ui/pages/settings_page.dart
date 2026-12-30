@@ -4,10 +4,10 @@ import 'package:flutter/services.dart';
 import '../../l10n/app_localizations.dart';
 import '../../l10n/model_l10n.dart';
 import '../../models/app_settings.dart';
-import '../../models/device.dart';
 import '../../services/update_service.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
+import '../widgets/ui_helpers.dart';
 import 'advanced_settings_page.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -26,112 +26,6 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   bool _checkingUpdate = false;
-
-  Future<void> _showRenameDialog() async {
-    final l10n = context.l10n;
-    final currentLocale = Localizations.localeOf(context);
-    final controller = widget.controller;
-    final textCtrl = TextEditingController(text: controller.settings.alias);
-    final nativeName = controller.nativeDeviceName;
-    final saved = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l10n.editNicknameTitle),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: textCtrl,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: l10n.displayNicknameLabel,
-                  hintText: l10n.displayNicknameHint,
-                  suffixIcon: IconButton(
-                    tooltip: l10n.randomOneTooltip,
-                    onPressed: () {
-                      final generated =
-                          generateFriendlyDeviceAlias(locale: currentLocale);
-                      textCtrl.text = generated;
-                      textCtrl.selection =
-                          TextSelection.collapsed(offset: generated.length);
-                    },
-                    icon: const Icon(Icons.casino_outlined, size: 20),
-                  ),
-                ),
-                onSubmitted: (value) {
-                  final trimmed = value.trim();
-                  if (trimmed.isNotEmpty) {
-                    Navigator.of(ctx).pop(trimmed);
-                  }
-                },
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  ActionChip(
-                    avatar: const Icon(Icons.casino_outlined, size: 15),
-                    label: Text(l10n.randomNickname),
-                    onPressed: () {
-                      final generated =
-                          generateFriendlyDeviceAlias(locale: currentLocale);
-                      textCtrl.text = generated;
-                      textCtrl.selection =
-                          TextSelection.collapsed(offset: generated.length);
-                    },
-                  ),
-                  if (nativeName.isNotEmpty)
-                    ActionChip(
-                      avatar: const Icon(Icons.devices_outlined, size: 15),
-                      label: Text(l10n.useSystemName(nativeName)),
-                      onPressed: () {
-                        textCtrl.text = nativeName;
-                        textCtrl.selection =
-                            TextSelection.collapsed(offset: nativeName.length);
-                      },
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text(l10n.cancel),
-          ),
-          FilledButton(
-            onPressed: () {
-              final trimmed = textCtrl.text.trim();
-              if (trimmed.isNotEmpty) {
-                Navigator.of(ctx).pop(trimmed);
-              }
-            },
-            child: Text(l10n.save),
-          ),
-        ],
-      ),
-    );
-    textCtrl.dispose();
-    if (saved != null &&
-        saved.isNotEmpty &&
-        saved != controller.settings.alias) {
-      await controller.updateSettings(
-        controller.settings.copyWith(alias: saved),
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(l10n.nicknameUpdated),
-          duration: const Duration(seconds: 2),
-        ),
-      );
-    }
-  }
 
   Future<void> _showLanguagePicker() async {
     final l10n = context.l10n;
@@ -277,16 +171,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final overlay = SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-      systemNavigationBarColor: Colors.transparent,
-      systemNavigationBarIconBrightness:
-          isDark ? Brightness.light : Brightness.dark,
-      systemNavigationBarContrastEnforced: false,
-    );
+    final overlay = systemOverlayStyleFor(context);
 
     return ListenableBuilder(
       listenable: widget.controller,
@@ -352,7 +237,11 @@ class _SettingsPageState extends State<SettingsPage> {
                             ),
                           ),
                           trailing: TextButton(
-                            onPressed: _showRenameDialog,
+                            onPressed: () => showEditSelfAliasDialog(
+                              context,
+                              controller,
+                              showUpdatedToast: true,
+                            ),
                             child: Text(l10n.edit),
                           ),
                         ),
@@ -480,9 +369,8 @@ class _SettingsPageState extends State<SettingsPage> {
                                       children: controller
                                           .settings.whitelistedPeerIds
                                           .map((peerId) {
-                                        final peer = controller.sortedPeers
-                                            .where((p) => p.id == peerId)
-                                            .firstOrNull;
+                                        final peer =
+                                            controller.peerById(peerId);
                                         final name = peer?.displayName ??
                                             controller.settings
                                                 .whitelistedPeerNames[peerId] ??
@@ -661,11 +549,13 @@ class _SettingsPageState extends State<SettingsPage> {
                                         ? null
                                         : controller.allowWindowsFirewall,
                                     child: controller.isConfiguringFirewall
-                                        ? const SizedBox(
-                                            width: 14,
-                                            height: 14,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
+                                        ? const RepaintBoundary(
+                                            child: SizedBox(
+                                              width: 14,
+                                              height: 14,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
                                             ),
                                           )
                                         : Text(l10n.allowOneClick),
@@ -730,11 +620,13 @@ class _SettingsPageState extends State<SettingsPage> {
                             onPressed:
                                 _checkingUpdate ? null : _checkForUpdates,
                             icon: _checkingUpdate
-                                ? const SizedBox(
-                                    width: 13,
-                                    height: 13,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                                ? const RepaintBoundary(
+                                    child: SizedBox(
+                                      width: 13,
+                                      height: 13,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
                                     ),
                                   )
                                 : const Icon(Icons.system_update_alt_rounded,

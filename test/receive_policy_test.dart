@@ -1,10 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zysend/core/platform_bridge.dart';
 import 'package:zysend/models/app_settings.dart';
 import 'package:zysend/models/chat_message.dart';
 import 'package:zysend/models/device.dart';
+import 'package:zysend/services/discovery_service.dart';
 import 'package:zysend/services/storage_service.dart';
 import 'package:zysend/state/app_controller.dart';
 
@@ -489,6 +491,93 @@ void main() {
       controller.debugSimulateIncomingOfferCancelled(peer.id, expiringFile.id);
       expect(controller.messagesFor(peer.id), isEmpty);
       expect(controller.sortedPeers.first.lastMessagePreview, isNull);
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      controller.dispose();
+    } finally {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      try {
+        if (await tempRoot.exists()) {
+          await tempRoot.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
+  });
+
+  test('scan and transfer progress notifiers stay isolated from root listeners',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_perf_');
+    try {
+      final peer = PeerDevice(
+        id: 'perf-peer',
+        alias: '性能测试',
+        platform: DevicePlatform.windows,
+        ip: '192.168.0.120',
+        port: 53318,
+        discoverySource: DiscoverySource.inbound,
+        isOnline: true,
+        isConnected: true,
+        isPinned: false,
+        lastSeen: DateTime(2026, 12, 31),
+      );
+      final fileMsg = ChatMessage(
+        id: 'perf-file-1',
+        peerId: peer.id,
+        direction: MessageDirection.outgoing,
+        type: MessageType.file,
+        timestamp: DateTime(2026, 12, 31, 1, 30),
+        status: MessageStatus.transferring,
+        transferId: 'tr-perf-1',
+        fileName: 'big.bin',
+        fileSize: 1000,
+      );
+      final controller = AppController.forTesting(
+        settings: const AppSettings(deviceId: 'self', alias: 'Me'),
+        interfaces: const [],
+        peers: [peer],
+        platformBridge: PlatformBridge(appDataDirOverride: tempRoot),
+        conversations: {peer.id: [fileMsg]},
+      );
+
+      var rootNotifications = 0;
+      var appThemeNotifications = 0;
+      var scanNotifications = 0;
+      var transferNotifications = 0;
+      controller.addListener(() => rootNotifications++);
+      controller.appThemeLocaleNotifier.addListener(() => appThemeNotifications++);
+      controller.scanStateNotifier.addListener(() => scanNotifications++);
+      controller.transferTickNotifier.addListener(() => transferNotifications++);
+
+      // sortedPeers returns the cached list instance until peers mutate.
+      final firstPeers = controller.sortedPeers;
+      final secondPeers = controller.sortedPeers;
+      expect(identical(firstPeers, secondPeers), isTrue);
+
+      // Scan state updates must NOT trigger root or MaterialApp rebuilds.
+      controller.debugSetScanState(
+        const ScanState(isScanning: true, scanned: 10, total: 100),
+      );
+      expect(scanNotifications, 1);
+      expect(rootNotifications, 0);
+      expect(appThemeNotifications, 0);
+
+      // Pure transfer progress ticks update only transferTickNotifier.
+      controller.debugSimulateProgressUpdate(
+        peer.id,
+        fileMsg.id,
+        transferredBytes: 500,
+        speedBytesPerSec: 1024,
+      );
+      expect(transferNotifications, 1);
+      expect(rootNotifications, 0);
+      expect(appThemeNotifications, 0);
+      expect(controller.messageById(peer.id, fileMsg.id)?.transferredBytes, 500);
+
+      // Theme change triggers appThemeLocaleNotifier once.
+      await controller.updateSettings(
+        controller.settings.copyWith(themeMode: ThemeMode.dark),
+      );
+      expect(appThemeNotifications, 1);
 
       await Future<void>.delayed(const Duration(milliseconds: 120));
       controller.dispose();

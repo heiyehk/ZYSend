@@ -25,15 +25,6 @@ enum DevicePlatform {
     }
     return DevicePlatform.unknown;
   }
-
-  String get displayLabel => switch (this) {
-        DevicePlatform.windows => 'Windows',
-        DevicePlatform.android => 'Android',
-        DevicePlatform.macos => 'macOS',
-        DevicePlatform.linux => 'Linux',
-        DevicePlatform.ios => 'iOS',
-        DevicePlatform.unknown => '设备',
-      };
 }
 
 enum DiscoverySource {
@@ -49,14 +40,6 @@ enum DiscoverySource {
     }
     return DiscoverySource.manual;
   }
-
-  String get label => switch (this) {
-        DiscoverySource.multicast => '同网段',
-        DiscoverySource.subnetScan => '同网段',
-        DiscoverySource.crossSubnet => '跨网段',
-        DiscoverySource.manual => '手动',
-        DiscoverySource.inbound => '对方接入',
-      };
 }
 
 class LocalDeviceInfo {
@@ -99,7 +82,7 @@ class LocalDeviceInfo {
       alias: (json['alias'] as String?) ?? '未知设备',
       platform: DevicePlatform.fromName(json['platform'] as String?),
       port: (json['port'] as num?)?.toInt() ?? 53318,
-      version: (json['version'] as String?) ?? '0.0.4',
+      version: (json['version'] as String?) ?? '0.0.5',
       localIps: rawIps is List
           ? rawIps.whereType<String>().toList()
           : const <String>[],

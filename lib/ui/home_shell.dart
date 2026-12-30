@@ -15,6 +15,7 @@ import 'pages/settings_page.dart';
 import 'pages/subnet_radar_page.dart';
 import 'widgets/chat_pane.dart';
 import 'widgets/device_list_panel.dart';
+import 'widgets/ui_helpers.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({
@@ -104,9 +105,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       }
       PeerDevice? targetPeer;
       if (_activeMobileChatPeerId != null) {
-        targetPeer = widget.controller.sortedPeers
-            .where((p) => p.id == _activeMobileChatPeerId)
-            .firstOrNull;
+        targetPeer = widget.controller.peerById(_activeMobileChatPeerId!);
       } else {
         final isDesktop =
             MediaQuery.sizeOf(context).width >= _desktopBreakpoint;
@@ -404,25 +403,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
   }
 
-  SystemUiOverlayStyle _overlayStyle(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-      systemNavigationBarColor: Colors.transparent,
-      systemNavigationBarIconBrightness:
-          isDark ? Brightness.light : Brightness.dark,
-      systemNavigationBarContrastEnforced: false,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        final overlay = _overlayStyle(context);
+        final overlay = systemOverlayStyleFor(context);
         if (!widget.controller.initialized) {
           return AnnotatedRegion<SystemUiOverlayStyle>(
             value: overlay,

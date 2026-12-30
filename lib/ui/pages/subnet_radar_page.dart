@@ -5,8 +5,10 @@ import '../../core/subnet_utils.dart';
 import '../../l10n/app_localizations.dart';
 import '../../l10n/model_l10n.dart';
 import '../../models/device.dart';
+import '../../services/discovery_service.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
+import '../widgets/ui_helpers.dart';
 
 class SubnetRadarPage extends StatefulWidget {
   const SubnetRadarPage({
@@ -55,16 +57,7 @@ class _SubnetRadarPageState extends State<SubnetRadarPage> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final overlay = SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-      systemNavigationBarColor: Colors.transparent,
-      systemNavigationBarIconBrightness:
-          isDark ? Brightness.light : Brightness.dark,
-      systemNavigationBarContrastEnforced: false,
-    );
+    final overlay = systemOverlayStyleFor(context);
 
     return ListenableBuilder(
       listenable: widget.controller,
@@ -73,7 +66,6 @@ class _SubnetRadarPageState extends State<SubnetRadarPage> {
         final colors = context.zyColors;
         final theme = Theme.of(context);
         final controller = widget.controller;
-        final scan = controller.scanState;
         final suggested = controller.suggestedAdjacentSubnets;
         final peers = controller.sortedPeers;
 
@@ -281,71 +273,80 @@ class _SubnetRadarPageState extends State<SubnetRadarPage> {
                   ),
                   const SizedBox(height: 12),
                   // Scan action card
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, 48),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
+                  ValueListenableBuilder<ScanState>(
+                    valueListenable: controller.scanStateNotifier,
+                    builder: (_, scan, _) => Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, 48),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              onPressed: scan.isScanning
+                                  ? controller.cancelScan
+                                  : controller.startScan,
+                              icon: Icon(
+                                scan.isScanning
+                                    ? Icons.stop_rounded
+                                    : Icons.radar_rounded,
+                              ),
+                              label: Text(
+                                scan.isScanning
+                                    ? l10n.stopScan
+                                    : l10n.startScan,
+                                style: const TextStyle(fontSize: 15),
                               ),
                             ),
-                            onPressed: scan.isScanning
-                                ? controller.cancelScan
-                                : controller.startScan,
-                            icon: Icon(
-                              scan.isScanning
-                                  ? Icons.stop_rounded
-                                  : Icons.radar_rounded,
-                            ),
-                            label: Text(
-                              scan.isScanning ? l10n.stopScan : l10n.startScan,
-                              style: const TextStyle(fontSize: 15),
-                            ),
-                          ),
-                          if (scan.isScanning ||
-                              scan.currentPhase.isNotEmpty) ...[
-                            const SizedBox(height: 12),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(4),
-                              child: LinearProgressIndicator(
-                                value: scan.isScanning
-                                    ? (scan.total > 0 ? scan.progress : null)
-                                    : (scan.total > 0 ? 1.0 : 0.0),
-                                minHeight: 6,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    scan.currentPhase,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: colors.mutedText,
-                                    ),
+                            if (scan.isScanning ||
+                                scan.currentPhase.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              RepaintBoundary(
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: LinearProgressIndicator(
+                                    value: scan.isScanning
+                                        ? (scan.total > 0
+                                            ? scan.progress
+                                            : null)
+                                        : (scan.total > 0 ? 1.0 : 0.0),
+                                    minHeight: 6,
                                   ),
                                 ),
-                                if (scan.total > 0)
-                                  Text(
-                                    '${scan.scanned} / ${scan.total}',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: colors.mutedText,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      scan.currentPhase,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: colors.mutedText,
+                                      ),
                                     ),
                                   ),
-                              ],
-                            ),
+                                  if (scan.total > 0)
+                                    Text(
+                                      '${scan.scanned} / ${scan.total}',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: colors.mutedText,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
                   ),

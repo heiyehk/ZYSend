@@ -206,14 +206,16 @@ void main() {
       await fileA.writeAsBytes(bytesA, flush: true);
 
       // A -> B (receiver has inbound WS -> triggers HTTP POST push mode!)
-      await engineA.sendFile(
+      final pickedA = PickedLocalFile(
+        path: fileA.path,
+        name: 'push_sample.bin',
+        size: bytesA.length,
+        mimeType: 'application/octet-stream',
+      );
+      await engineA.sendFileMessage(
         peerB,
-        PickedLocalFile(
-          path: fileA.path,
-          name: 'push_sample.bin',
-          size: bytesA.length,
-          mimeType: 'application/octet-stream',
-        ),
+        engineA.createOutgoingFileMessage(peerB, pickedA),
+        pickedA,
       );
       final offerOnB =
           await bFileOffer.future.timeout(const Duration(seconds: 3));
@@ -227,14 +229,16 @@ void main() {
       final fileB = File(p.join(srcDir.path, 'pull_sample.bin'));
       await fileB.writeAsBytes(bytesB, flush: true);
 
-      await engineB.sendFile(
+      final pickedB = PickedLocalFile(
+        path: fileB.path,
+        name: 'pull_sample.bin',
+        size: bytesB.length,
+        mimeType: 'application/octet-stream',
+      );
+      await engineB.sendFileMessage(
         peerAFromB,
-        PickedLocalFile(
-          path: fileB.path,
-          name: 'pull_sample.bin',
-          size: bytesB.length,
-          mimeType: 'application/octet-stream',
-        ),
+        engineB.createOutgoingFileMessage(peerAFromB, pickedB),
+        pickedB,
       );
       final offerOnA =
           await aFileOffer.future.timeout(const Duration(seconds: 3));
@@ -401,14 +405,16 @@ void main() {
       final fileA = File(p.join(srcDir.path, 'ws_push.bin'));
       await fileA.writeAsBytes(bytesA, flush: true);
 
-      await engineA.sendFile(
+      final pickedWsA = PickedLocalFile(
+        path: fileA.path,
+        name: 'ws_push.bin',
+        size: bytesA.length,
+        mimeType: 'application/octet-stream',
+      );
+      await engineA.sendFileMessage(
         peerB!,
-        PickedLocalFile(
-          path: fileA.path,
-          name: 'ws_push.bin',
-          size: bytesA.length,
-          mimeType: 'application/octet-stream',
-        ),
+        engineA.createOutgoingFileMessage(peerB, pickedWsA),
+        pickedWsA,
       );
       final offerOnB =
           await bFileOffer.future.timeout(const Duration(seconds: 3));
@@ -421,14 +427,16 @@ void main() {
       final fileB = File(p.join(srcDir.path, 'ws_pull.bin'));
       await fileB.writeAsBytes(bytesB, flush: true);
 
-      await engineB.sendFile(
+      final pickedWsB = PickedLocalFile(
+        path: fileB.path,
+        name: 'ws_pull.bin',
+        size: bytesB.length,
+        mimeType: 'application/octet-stream',
+      );
+      await engineB.sendFileMessage(
         peerAFromB,
-        PickedLocalFile(
-          path: fileB.path,
-          name: 'ws_pull.bin',
-          size: bytesB.length,
-          mimeType: 'application/octet-stream',
-        ),
+        engineB.createOutgoingFileMessage(peerAFromB, pickedWsB),
+        pickedWsB,
       );
       final offerOnA =
           await aFileOffer.future.timeout(const Duration(seconds: 3));

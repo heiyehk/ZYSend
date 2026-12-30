@@ -3,7 +3,7 @@ SetCompressor /SOLID lzma
 
 !define APP_NAME "ZYSend"
 !ifndef APP_VERSION
-  !define APP_VERSION "0.0.4"
+  !define APP_VERSION "0.0.5"
 !endif
 !define APP_PUBLISHER "heiyehk"
 !define APP_EXE "zysend.exe"

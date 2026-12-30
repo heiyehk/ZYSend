@@ -9,16 +9,6 @@ enum ReceiveMode {
         ? ReceiveMode.autoAccept
         : ReceiveMode.whitelist;
   }
-
-  String get label => switch (this) {
-        ReceiveMode.whitelist => '仅白名单',
-        ReceiveMode.autoAccept => '全部接收',
-      };
-
-  String get description => switch (this) {
-        ReceiveMode.whitelist => '白名单设备自动接收，其他设备弹窗确认',
-        ReceiveMode.autoAccept => '所有在线设备发来的消息与文件均自动接收',
-      };
 }
 
 class AppSettings {

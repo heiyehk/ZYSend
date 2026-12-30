@@ -283,6 +283,7 @@ class DiscoveryService {
     var found = 0;
     final foundIds = <String>{};
     var cursor = 0;
+    var lastEmitMs = DateTime.now().millisecondsSinceEpoch;
 
     _emitState(
       ScanState(
@@ -314,7 +315,9 @@ class DiscoveryService {
           found++;
           onPeerFound(peer);
         }
-        if (scanned % 8 == 0 || scanned == queue.length || peer != null) {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (peer != null || scanned == queue.length || nowMs - lastEmitMs >= 100) {
+          lastEmitMs = nowMs;
           _emitState(
             ScanState(
               isScanning: true,

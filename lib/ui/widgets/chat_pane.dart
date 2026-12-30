@@ -14,6 +14,7 @@ import '../../models/device.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
 import 'peer_context_menu.dart';
+import 'ui_helpers.dart';
 
 class ChatPane extends StatefulWidget {
   const ChatPane({
@@ -217,12 +218,8 @@ class _ChatPaneState extends State<ChatPane> {
         actions: [
           if (fp.isNotEmpty)
             TextButton.icon(
-              onPressed: () {
-                Clipboard.setData(ClipboardData(text: displayFp));
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(l10n.fingerprintCopied)),
-                );
-              },
+              onPressed: () =>
+                  copyWithFeedback(context, displayFp, l10n.fingerprintCopied),
               icon: const Icon(Icons.copy_rounded, size: 16),
               label: Text(l10n.copyFingerprint),
             ),
@@ -537,10 +534,12 @@ class _ChatPaneState extends State<ChatPane> {
             color: colors.sameSubnetBg,
             child: Row(
               children: [
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                const RepaintBoundary(
+                  child: SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Text(
@@ -569,6 +568,7 @@ class _ChatPaneState extends State<ChatPane> {
                   if (stagedFiles.isNotEmpty) ...[
                     _StagedAttachmentsTray(
                       files: stagedFiles,
+                      fileExists: widget.controller.cachedFileExists,
                       onRemove: (idx) => widget.controller
                           .removeStagedFile(widget.peer.id, idx),
                       onClearAll: () =>
@@ -684,21 +684,15 @@ class _TextBubble extends StatelessWidget {
   ) async {
     final l10n = context.l10n;
     final theme = Theme.of(context);
-    final overlay =
-        Overlay.of(context).context.findRenderObject() as RenderBox?;
-    if (overlay == null) return;
     final text = message.text ?? '';
     final canResend =
         message.isOutgoing && message.status == MessageStatus.failed;
     final canRecall = message.canRecallAt(DateTime.now());
 
-    final action = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromRect(
-        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
-        Offset.zero & overlay.size,
-      ),
-      items: [
+    final action = await showAnchoredMenu<String>(
+      context,
+      globalPosition,
+      [
         PopupMenuItem<String>(
           value: 'copy',
           child: Text(l10n.copy),
@@ -721,13 +715,7 @@ class _TextBubble extends StatelessWidget {
     if (action == null || !context.mounted) return;
     switch (action) {
       case 'copy':
-        Clipboard.setData(ClipboardData(text: text));
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(l10n.textCopied),
-            duration: const Duration(seconds: 2),
-          ),
-        );
+        copyWithFeedback(context, text, l10n.textCopied);
         break;
       case 'resend':
         await controller.retryText(message);
@@ -872,15 +860,8 @@ class _TextBubble extends StatelessWidget {
                     const SizedBox(width: 6),
                     InkWell(
                       borderRadius: BorderRadius.circular(6),
-                      onTap: () {
-                        Clipboard.setData(ClipboardData(text: text));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(l10n.textCopied),
-                            duration: const Duration(seconds: 2),
-                          ),
-                        );
-                      },
+                      onTap: () =>
+                          copyWithFeedback(context, text, l10n.textCopied),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 4,
@@ -906,27 +887,10 @@ class _TextBubble extends StatelessWidget {
                       else if (message.status == MessageStatus.delivered)
                         Icon(Icons.done_all_rounded, size: 14, color: subColor)
                       else if (message.status == MessageStatus.failed)
-                        InkWell(
-                          onTap: () => controller.retryText(message),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.error_outline_rounded,
-                                size: 14,
-                                color: Color(0xFFFDE68A),
-                              ),
-                              const SizedBox(width: 2),
-                              Text(
-                                l10n.retry,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: Color(0xFFFDE68A),
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
+                        const Icon(
+                          Icons.error_outline_rounded,
+                          size: 14,
+                          color: Color(0xFFFDE68A),
                         ),
                     ],
                   ],
@@ -1043,11 +1007,13 @@ class _TextBubble extends StatelessWidget {
 class _StagedAttachmentsTray extends StatelessWidget {
   const _StagedAttachmentsTray({
     required this.files,
+    required this.fileExists,
     required this.onRemove,
     required this.onClearAll,
   });
 
   final List<PickedLocalFile> files;
+  final bool Function(String? path) fileExists;
   final ValueChanged<int> onRemove;
   final VoidCallback onClearAll;
 
@@ -1107,8 +1073,7 @@ class _StagedAttachmentsTray extends StatelessWidget {
                 final isImg =
                     file.mimeType.startsWith('image/') ||
                         isImageFileName(file.name);
-                final imgFile = File(file.path);
-                final showThumb = isImg && imgFile.existsSync();
+                final showThumb = isImg && fileExists(file.path);
 
                 return Container(
                   width: 196,
@@ -1130,9 +1095,10 @@ class _StagedAttachmentsTray extends StatelessWidget {
                         ),
                         child: showThumb
                             ? Image.file(
-                                imgFile,
+                                File(file.path),
                                 fit: BoxFit.cover,
                                 cacheWidth: 96,
+                                gaplessPlayback: true,
                                 errorBuilder: (_, _, _) =>
                                     Icon(icon, color: fg, size: 20),
                               )
@@ -1279,9 +1245,6 @@ class _FileTransferCard extends StatelessWidget {
     required String openLabel,
   }) async {
     final l10n = context.l10n;
-    final overlay =
-        Overlay.of(context).context.findRenderObject() as RenderBox?;
-    if (overlay == null) return;
     final localPath = message.localPath;
     final fileName = message.fileName ?? '';
     final isDesktop = controller.platformBridge.isDesktop;
@@ -1348,14 +1311,10 @@ class _FileTransferCard extends StatelessWidget {
         ),
     ];
 
-    if (items.isEmpty) return;
-    final action = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromRect(
-        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
-        Offset.zero & overlay.size,
-      ),
-      items: items,
+    final action = await showAnchoredMenu<String>(
+      context,
+      globalPosition,
+      items,
     );
     if (action == null || !context.mounted) return;
     switch (action) {
@@ -1395,23 +1354,11 @@ class _FileTransferCard extends StatelessWidget {
         await _shareFile(context);
         break;
       case 'copy_name':
-        Clipboard.setData(ClipboardData(text: fileName));
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(l10n.fileNameCopied),
-            duration: const Duration(seconds: 2),
-          ),
-        );
+        copyWithFeedback(context, fileName, l10n.fileNameCopied);
         break;
       case 'copy_path':
         if (localPath != null && localPath.isNotEmpty) {
-          Clipboard.setData(ClipboardData(text: localPath));
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(l10n.filePathCopied),
-              duration: const Duration(seconds: 2),
-            ),
-          );
+          copyWithFeedback(context, localPath, l10n.filePathCopied);
         }
         break;
     }
@@ -1425,28 +1372,39 @@ class _FileTransferCard extends StatelessWidget {
     final outgoing = message.isOutgoing;
     final isImage = message.type == MessageType.image;
     final localPath = message.localPath;
-    final hasLocalFile =
-        localPath != null && localPath.isNotEmpty && File(localPath).existsSync();
+    final hasLocalFile = controller.cachedFileExists(localPath);
     final hasContentUri = message.contentUri?.isNotEmpty ?? false;
     final canPreviewImage = isImage &&
         hasLocalFile &&
         (outgoing || message.status == MessageStatus.completed);
+    final maxCardWidth = MediaQuery.sizeOf(context).width >= 760 ? 376.0 : 320.0;
+    final decodeWidth = (maxCardWidth * MediaQuery.devicePixelRatioOf(context))
+        .round()
+        .clamp(320, 960);
 
-    final statusText = switch (message.status) {
-      MessageStatus.pendingAccept =>
-        outgoing ? l10n.statusPendingAcceptOut : l10n.statusPendingAcceptIn,
-      MessageStatus.transferring =>
-        l10n.statusTransferring((message.progress * 100).round()),
-      MessageStatus.completed => outgoing ? l10n.statusSent : l10n.statusSaved,
-      MessageStatus.rejected => l10n.statusRejected,
-      MessageStatus.cancelled => l10n.statusCancelled,
-      MessageStatus.failed => message.errorMessage ?? l10n.statusFailed,
-      _ => '',
-    };
+    String statusLineFor(ChatMessage msg) {
+      final statusText = switch (msg.status) {
+        MessageStatus.pendingAccept =>
+          outgoing ? l10n.statusPendingAcceptOut : l10n.statusPendingAcceptIn,
+        MessageStatus.transferring =>
+          l10n.statusTransferring((msg.progress * 100).round()),
+        MessageStatus.completed => outgoing ? l10n.statusSent : l10n.statusSaved,
+        MessageStatus.rejected => l10n.statusRejected,
+        MessageStatus.cancelled => l10n.statusCancelled,
+        MessageStatus.failed => msg.errorMessage ?? l10n.statusFailed,
+        _ => '',
+      };
+      final speedText = msg.status == MessageStatus.transferring
+          ? formatSpeed(msg.speedBytesPerSec)
+          : '';
+      return [
+        formatBytes(msg.fileSize ?? 0),
+        statusText,
+        if (speedText.isNotEmpty) speedText,
+      ].where((e) => e.isNotEmpty).join(' · ');
+    }
 
-    final speedText = message.status == MessageStatus.transferring
-        ? formatSpeed(message.speedBytesPerSec)
-        : '';
+    final isTransferring = message.status == MessageStatus.transferring;
     final canOpenFile = message.status == MessageStatus.completed &&
         (hasLocalFile || hasContentUri);
     final canResend = outgoing &&
@@ -1480,9 +1438,7 @@ class _FileTransferCard extends StatelessWidget {
     return Align(
       alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width >= 760 ? 376 : 320,
-        ),
+        constraints: BoxConstraints(maxWidth: maxCardWidth),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onSecondaryTapDown: (details) =>
@@ -1512,8 +1468,10 @@ class _FileTransferCard extends StatelessWidget {
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxHeight: 210),
                       child: Image.file(
-                        File(localPath),
+                        File(localPath!),
                         fit: BoxFit.cover,
+                        cacheWidth: decodeWidth,
+                        gaplessPlayback: true,
                         errorBuilder: (_, _, _) => const SizedBox.shrink(),
                       ),
                     ),
@@ -1556,22 +1514,40 @@ class _FileTransferCard extends StatelessWidget {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 const SizedBox(height: 3),
-                                Text(
-                                  [
-                                    formatBytes(message.fileSize ?? 0),
-                                    statusText,
-                                    if (speedText.isNotEmpty) speedText,
-                                  ].where((e) => e.isNotEmpty).join(' · '),
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color:
-                                        message.status == MessageStatus.failed
-                                            ? theme.colorScheme.error
-                                            : colors.mutedText,
+                                if (isTransferring)
+                                  ValueListenableBuilder<int>(
+                                    valueListenable:
+                                        controller.transferTickNotifier,
+                                    builder: (_, _, _) {
+                                      final live = controller.messageById(
+                                            message.peerId,
+                                            message.id,
+                                          ) ??
+                                          message;
+                                      return Text(
+                                        statusLineFor(live),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: colors.mutedText,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      );
+                                    },
+                                  )
+                                else
+                                  Text(
+                                    statusLineFor(message),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color:
+                                          message.status == MessageStatus.failed
+                                              ? theme.colorScheme.error
+                                              : colors.mutedText,
+                                    ),
+                                    maxLines: canResend ? 2 : 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
-                                  maxLines: canResend ? 2 : 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
                               ],
                             ),
                           ),
@@ -1644,7 +1620,7 @@ class _FileTransferCard extends StatelessWidget {
                                       borderColor: colors.surfaceBorder,
                                       fontWeight: FontWeight.w500,
                                       onTap: () => controller.platformBridge
-                                          .revealInFolder(localPath),
+                                          .revealInFolder(localPath!),
                                     ),
                                   ],
                                 ],
@@ -1653,16 +1629,28 @@ class _FileTransferCard extends StatelessWidget {
                           ],
                         ],
                       ),
-                      if (message.status == MessageStatus.transferring) ...[
+                      if (isTransferring) ...[
                         const SizedBox(height: 10),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: LinearProgressIndicator(
-                            value: message.fileSize != null &&
-                                    message.fileSize! > 0
-                                ? message.progress
-                                : null,
-                            minHeight: 5,
+                        RepaintBoundary(
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: controller.transferTickNotifier,
+                            builder: (_, _, _) {
+                              final live = controller.messageById(
+                                    message.peerId,
+                                    message.id,
+                                  ) ??
+                                  message;
+                              return ClipRRect(
+                                borderRadius: BorderRadius.circular(4),
+                                child: LinearProgressIndicator(
+                                  value: live.fileSize != null &&
+                                          live.fileSize! > 0
+                                      ? live.progress
+                                      : null,
+                                  minHeight: 5,
+                                ),
+                              );
+                            },
                           ),
                         ),
                       ],
@@ -1777,21 +1765,10 @@ class _FileTransferCard extends StatelessWidget {
         backgroundColor: Colors.black,
         child: GestureDetector(
           onSecondaryTapDown: (details) async {
-            final overlay =
-                Overlay.of(dialogCtx).context.findRenderObject() as RenderBox?;
-            if (overlay == null) return;
-            final action = await showMenu<String>(
-              context: dialogCtx,
-              position: RelativeRect.fromRect(
-                Rect.fromLTWH(
-                  details.globalPosition.dx,
-                  details.globalPosition.dy,
-                  0,
-                  0,
-                ),
-                Offset.zero & overlay.size,
-              ),
-              items: [
+            final action = await showAnchoredMenu<String>(
+              dialogCtx,
+              details.globalPosition,
+              [
                 PopupMenuItem<String>(
                   value: 'copy_image',
                   child: Text(l10n.copyImage),
@@ -1814,7 +1791,12 @@ class _FileTransferCard extends StatelessWidget {
             children: [
               InteractiveViewer(
                 child: Center(
-                  child: Image.file(File(path), fit: BoxFit.contain),
+                  child: Image.file(
+                    File(path),
+                    fit: BoxFit.contain,
+                    cacheWidth: 2048,
+                    gaplessPlayback: true,
+                  ),
                 ),
               ),
               Positioned(

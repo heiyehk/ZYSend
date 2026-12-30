@@ -182,6 +182,7 @@ final _urlRegex = RegExp(
 );
 
 List<String> extractUrls(String text) {
+  if (!text.contains('://')) return const <String>[];
   final seen = <String>{};
   final urls = <String>[];
   for (final match in _urlRegex.allMatches(text)) {

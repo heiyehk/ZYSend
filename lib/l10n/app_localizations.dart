@@ -128,38 +128,29 @@ class AppLocalizations {
   }
 
   // General
-  String get appName => _t('appName');
   String get cancel => _t('cancel');
   String get save => _t('save');
   String get close => _t('close');
   String get apply => _t('apply');
-  String get confirm => _t('confirm');
-  String get delete => _t('delete');
   String get clear => _t('clear');
   String get copy => _t('copy');
-  String get copied => _t('copied');
   String get open => _t('open');
   String get install => _t('install');
   String get folder => _t('folder');
-  String get retry => _t('retry');
   String get reject => _t('reject');
   String get accept => _t('accept');
-  String get refresh => _t('refresh');
   String get add => _t('add');
   String get change => _t('change');
   String get edit => _t('edit');
   String get share => _t('share');
   String get preview => _t('preview');
-  String get download => _t('download');
 
   // Sources & platforms
   String get sourceSameSubnet => _t('sourceSameSubnet');
   String get sourceCrossSubnet => _t('sourceCrossSubnet');
   String get sourceManual => _t('sourceManual');
   String get sourceInbound => _t('sourceInbound');
-  String get platformDevice => _t('platformDevice');
   String get unknownDevice => _t('unknownDevice');
-  String get savedDevice => _t('savedDevice');
 
   // Device list header & cards
   String get scanDevices => _t('scanDevices');
@@ -220,7 +211,6 @@ class AppLocalizations {
   String get preparingFiles => _t('preparingFiles');
   String get composerPlaceholder => _t('composerPlaceholder');
   String get composerPlaceholderMismatch => _t('composerPlaceholderMismatch');
-  String get sendFile => _t('sendFile');
   String get paste => _t('paste');
   String get emptyChatTitle => _t('emptyChatTitle');
   String get emptyChatSubtitle => _t('emptyChatSubtitle');
@@ -282,7 +272,6 @@ class AppLocalizations {
   String get statusFailed => _t('statusFailed');
   String pathPrefix(String path) => _t('pathPrefix', {'path': path});
   String get fileTag => _t('fileTag');
-  String get imageTag => _t('imageTag');
   String nFilesSummary(int count, String name) =>
       _t('nFilesSummary', {'count': '$count', 'name': name});
 
@@ -317,7 +306,6 @@ class AppLocalizations {
   String get themeLight => _t('themeLight');
   String get themeDark => _t('themeDark');
   String get settingLanguage => _t('settingLanguage');
-  String get settingLanguageSubtitle => _t('settingLanguageSubtitle');
   String get languageSystem => _t('languageSystem');
   String get settingReceiveMode => _t('settingReceiveMode');
   String get receiveWhitelistLabel => _t('receiveWhitelistLabel');
@@ -417,8 +405,6 @@ class AppLocalizations {
   String discoveredDevicesCount(int count) =>
       _t('discoveredDevicesCount', {'count': '$count'});
   String get enterChat => _t('enterChat');
-  String get scanCancelled => _t('scanCancelled');
-  String get savePathEmpty => _t('savePathEmpty');
   String get listSeparator => _t('listSeparator');
   String get resend => _t('resend');
   String get recall => _t('recall');
@@ -428,7 +414,6 @@ class AppLocalizations {
   String get recallExpired => _t('recallExpired');
   String get recallFailedOffline => _t('recallFailedOffline');
   String get sourceFileMissing => _t('sourceFileMissing');
-  String get disconnectedRetryHint => _t('disconnectedRetryHint');
   String get attachFiles => _t('attachFiles');
   String get send => _t('send');
   String get composerPlaceholderWithFiles => _t('composerPlaceholderWithFiles');

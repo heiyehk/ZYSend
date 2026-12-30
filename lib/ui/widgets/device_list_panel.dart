@@ -6,10 +6,12 @@ import '../../core/platform_bridge.dart';
 import '../../l10n/app_localizations.dart';
 import '../../l10n/model_l10n.dart';
 import '../../models/device.dart';
+import '../../services/discovery_service.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
 import 'direct_connect_dialog.dart';
 import 'peer_context_menu.dart';
+import 'ui_helpers.dart';
 
 class DeviceListPanel extends StatelessWidget {
   const DeviceListPanel({
@@ -31,7 +33,6 @@ class DeviceListPanel extends StatelessWidget {
     final colors = context.zyColors;
     final theme = Theme.of(context);
     final peers = controller.sortedPeers;
-    final scan = controller.scanState;
     final primaryIp = controller.localIps.isNotEmpty
         ? controller.localIps.first
         : l10n.noLanIpDetected;
@@ -74,43 +75,49 @@ class DeviceListPanel extends StatelessWidget {
                   ),
                 ),
               ),
-              Tooltip(
-                message: scan.isScanning ? l10n.stopScanning : l10n.scanDevices,
-                child: Material(
-                  color: theme.colorScheme.primary.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                  child: InkWell(
+              ValueListenableBuilder<ScanState>(
+                valueListenable: controller.scanStateNotifier,
+                builder: (_, scan, _) => Tooltip(
+                  message:
+                      scan.isScanning ? l10n.stopScanning : l10n.scanDevices,
+                  child: Material(
+                    color: theme.colorScheme.primary.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(10),
-                    onTap: scan.isScanning
-                        ? controller.cancelScan
-                        : controller.startScan,
-                    child: SizedBox(
-                      width: 34,
-                      height: 34,
-                      child: scan.isScanning
-                          ? Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                SizedBox(
-                                  width: 26,
-                                  height: 26,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.2,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: scan.isScanning
+                          ? controller.cancelScan
+                          : controller.startScan,
+                      child: SizedBox(
+                        width: 34,
+                        height: 34,
+                        child: scan.isScanning
+                            ? Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  RepaintBoundary(
+                                    child: SizedBox(
+                                      width: 26,
+                                      height: 26,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                        color: theme.colorScheme.primary,
+                                      ),
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.pause_rounded,
+                                    size: 14,
                                     color: theme.colorScheme.primary,
                                   ),
-                                ),
-                                Icon(
-                                  Icons.pause_rounded,
-                                  size: 14,
-                                  color: theme.colorScheme.primary,
-                                ),
-                              ],
-                            )
-                          : Icon(
-                              Icons.radar_rounded,
-                              size: 19,
-                              color: theme.colorScheme.primary,
-                            ),
+                                ],
+                              )
+                            : Icon(
+                                Icons.radar_rounded,
+                                size: 19,
+                                color: theme.colorScheme.primary,
+                              ),
+                      ),
                     ),
                   ),
                 ),
@@ -182,7 +189,7 @@ class DeviceListPanel extends StatelessWidget {
                 serverRunning: controller.serverRunning,
                 extraIpCount: (controller.localIps.length - 1).clamp(0, 99),
                 deviceModel: controller.deviceModel,
-                onEditAlias: () => _showEditAliasDialog(context, controller),
+                onEditAlias: () => showEditSelfAliasDialog(context, controller),
               ),
               if (controller.showFirewallWarningBanner) ...[
                 const SizedBox(height: 10),
@@ -247,121 +254,30 @@ class DeviceListPanel extends StatelessWidget {
                         );
                       },
                     ),
-              if (scan.isScanning)
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: IgnorePointer(
-                    child: LinearProgressIndicator(
-                      value: scan.total > 0 ? scan.progress : null,
-                      minHeight: 2.5,
-                      backgroundColor: Colors.transparent,
-                    ),
-                  ),
-                ),
+              ValueListenableBuilder<ScanState>(
+                valueListenable: controller.scanStateNotifier,
+                builder: (_, scan, _) => scan.isScanning
+                    ? Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: IgnorePointer(
+                          child: RepaintBoundary(
+                            child: LinearProgressIndicator(
+                              value: scan.total > 0 ? scan.progress : null,
+                              minHeight: 2.5,
+                              backgroundColor: Colors.transparent,
+                            ),
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
             ],
           ),
         ),
       ],
     );
-  }
-}
-
-Future<void> _showEditAliasDialog(
-  BuildContext context,
-  AppController controller,
-) async {
-  final l10n = context.l10n;
-  final currentLocale = Localizations.localeOf(context);
-  final textCtrl = TextEditingController(text: controller.settings.alias);
-  final nativeName = controller.nativeDeviceName;
-  final saved = await showDialog<String>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(l10n.editNicknameTitle),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 380),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: textCtrl,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: l10n.displayNicknameLabel,
-                hintText: l10n.displayNicknameHint,
-                suffixIcon: IconButton(
-                  tooltip: l10n.randomOneTooltip,
-                  onPressed: () {
-                    final generated =
-                        generateFriendlyDeviceAlias(locale: currentLocale);
-                    textCtrl.text = generated;
-                    textCtrl.selection =
-                        TextSelection.collapsed(offset: generated.length);
-                  },
-                  icon: const Icon(Icons.casino_outlined, size: 20),
-                ),
-              ),
-              onSubmitted: (value) {
-                final trimmed = value.trim();
-                if (trimmed.isNotEmpty) {
-                  Navigator.of(ctx).pop(trimmed);
-                }
-              },
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                ActionChip(
-                  avatar: const Icon(Icons.casino_outlined, size: 15),
-                  label: Text(l10n.randomNickname),
-                  onPressed: () {
-                    final generated =
-                        generateFriendlyDeviceAlias(locale: currentLocale);
-                    textCtrl.text = generated;
-                    textCtrl.selection =
-                        TextSelection.collapsed(offset: generated.length);
-                  },
-                ),
-                if (nativeName.isNotEmpty)
-                  ActionChip(
-                    avatar: const Icon(Icons.devices_outlined, size: 15),
-                    label: Text(l10n.useSystemName(nativeName)),
-                    onPressed: () {
-                      textCtrl.text = nativeName;
-                      textCtrl.selection =
-                          TextSelection.collapsed(offset: nativeName.length);
-                    },
-                  ),
-              ],
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: Text(l10n.cancel),
-        ),
-        FilledButton(
-          onPressed: () {
-            final trimmed = textCtrl.text.trim();
-            if (trimmed.isNotEmpty) {
-              Navigator.of(ctx).pop(trimmed);
-            }
-          },
-          child: Text(l10n.save),
-        ),
-      ],
-    ),
-  );
-  textCtrl.dispose();
-  if (saved != null && saved.isNotEmpty && saved != controller.settings.alias) {
-    await controller.updateSettings(controller.settings.copyWith(alias: saved));
   }
 }
 
@@ -506,12 +422,14 @@ class _FirewallWarningBanner extends StatelessWidget {
             ),
             onPressed: isBusy ? null : onAllow,
             child: isBusy
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
+                ? const RepaintBoundary(
+                    child: SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     ),
                   )
                 : Text(l10n.allowOneClick),
@@ -627,15 +545,11 @@ class _LocalDeviceCard extends StatelessWidget {
           IconButton(
             tooltip: context.l10n.copyLocalAddress,
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: endpointText));
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(context.l10n.localAddressCopied),
-                  duration: const Duration(seconds: 2),
-                ),
-              );
-            },
+            onPressed: () => copyWithFeedback(
+              context,
+              endpointText,
+              context.l10n.localAddressCopied,
+            ),
             icon: Icon(
               Icons.copy_rounded,
               size: 18,

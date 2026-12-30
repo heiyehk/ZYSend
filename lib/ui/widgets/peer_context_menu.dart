@@ -4,6 +4,7 @@ import '../../l10n/app_localizations.dart';
 import '../../models/device.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
+import 'ui_helpers.dart';
 
 /// Builds the shared peer action menu items with left-aligned labels and a
 /// trailing check indicator for whitelist auto-accept.
@@ -102,17 +103,10 @@ Future<void> showPeerContextMenu(
   required Offset globalPosition,
   bool includePin = true,
 }) async {
-  final overlay =
-      Overlay.of(context).context.findRenderObject() as RenderBox?;
-  if (overlay == null) return;
-  final position = RelativeRect.fromRect(
-    Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
-    Offset.zero & overlay.size,
-  );
-  final action = await showMenu<String>(
-    context: context,
-    position: position,
-    items: buildPeerMenuItems(
+  final action = await showAnchoredMenu<String>(
+    context,
+    globalPosition,
+    buildPeerMenuItems(
       context,
       controller,
       peer,
