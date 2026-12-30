@@ -133,6 +133,7 @@ class TransferEngine {
     this.onPeerProfileUpdated,
     this.onIncomingMessage,
     this.onMessageUpdated,
+    this.onMessageRecalled,
   });
 
   final Uuid _uuid = const Uuid();
@@ -145,6 +146,7 @@ class TransferEngine {
   void Function(String peerId)? onPeerDisconnected;
   void Function(PeerDevice peer)? onPeerProfileUpdated;
   void Function(ChatMessage message)? onIncomingMessage;
+  void Function(String peerId, String messageId)? onMessageRecalled;
   void Function(
     String peerId,
     String messageId, {
@@ -164,6 +166,7 @@ class TransferEngine {
   final Map<String, Completer<bool>> _pendingPings = {};
   final Map<String, Completer<bool>> _pendingTextAcks = {};
   final Map<String, Completer<bool>> _pendingFileOfferAcks = {};
+  final Map<String, Completer<bool>> _pendingRecallAcks = {};
   final Map<String, Completer<bool>> _pendingWsChunkAcks = {};
   final Map<String, _OutgoingOffer> _outgoingOffers = {};
   final Map<String, _IncomingTransfer> _incomingTransfers = {};
@@ -208,6 +211,74 @@ class TransferEngine {
         if (ack != null && !ack.isCompleted) ack.complete(false);
       }
     }
+  }
+
+  /// Fails pending/in-flight transfers for [peerId] when the connection drops.
+  void _failPendingTransfersForPeer(String peerId) {
+    final staleOffers = _outgoingOffers.values
+        .where((o) => o.peerId == peerId && !o.completed && !o.cancelled)
+        .toList();
+    for (final offer in staleOffers) {
+      _outgoingOffers.remove(offer.transferId);
+      offer.cancelled = true;
+      offer.acceptedOrTerminal = true;
+      offer.activeUploadClient?.close(force: true);
+      final ack = _pendingWsChunkAcks.remove(offer.transferId);
+      if (ack != null && !ack.isCompleted) ack.complete(false);
+      final offerAck = _pendingFileOfferAcks.remove(offer.transferId);
+      if (offerAck != null && !offerAck.isCompleted) offerAck.complete(false);
+      onMessageUpdated?.call(
+        offer.peerId,
+        offer.messageId,
+        status: MessageStatus.failed,
+        speedBytesPerSec: 0,
+        errorMessage: '连接已断开，请重试',
+      );
+    }
+
+    final staleIncoming = _incomingTransfers.values
+        .where((i) => i.peerId == peerId && !i.completed && !i.cancelled)
+        .toList();
+    for (final incoming in staleIncoming) {
+      _incomingTransfers.remove(incoming.transferId);
+      incoming.cancelled = true;
+      incoming.activeDownloadClient?.close(force: true);
+      incoming.wsQueue = incoming.wsQueue.then((_) async {
+        final sink = incoming.wsSink;
+        incoming.wsSink = null;
+        if (sink != null) {
+          try {
+            await sink.close();
+          } catch (_) {}
+        }
+        await _deleteIfExists(incoming.partFile);
+      });
+      onMessageUpdated?.call(
+        incoming.peerId,
+        incoming.messageId,
+        status: MessageStatus.failed,
+        speedBytesPerSec: 0,
+        errorMessage: '连接已断开，请对方重新发送',
+      );
+    }
+  }
+
+  void _cancelIncomingForRecall(String? transferId) {
+    if (transferId == null || transferId.isEmpty) return;
+    final incoming = _incomingTransfers.remove(transferId);
+    if (incoming == null) return;
+    incoming.cancelled = true;
+    incoming.activeDownloadClient?.close(force: true);
+    incoming.wsQueue = incoming.wsQueue.then((_) async {
+      final sink = incoming.wsSink;
+      incoming.wsSink = null;
+      if (sink != null) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+      await _deleteIfExists(incoming.partFile);
+    });
   }
 
   Future<bool> _checkSocketAlive(_PeerConnection conn) async {
@@ -289,6 +360,7 @@ class TransferEngine {
     conn.superseded = true;
     await conn.close(reason: 'stale');
     if (notify) {
+      _failPendingTransfersForPeer(peerId);
       onPeerDisconnected?.call(peerId);
     }
   }
@@ -461,6 +533,11 @@ class TransferEngine {
         return;
       }
 
+      if (method == 'POST' && path == '/api/v1/recall') {
+        await _handleHttpRecallFallback(request);
+        return;
+      }
+
       if (method == 'GET' && path.startsWith('/api/v1/files/download/')) {
         final transferId = path.substring('/api/v1/files/download/'.length);
         await _handleFileDownload(request, transferId);
@@ -551,6 +628,32 @@ class TransferEngine {
       ..statusCode = HttpStatus.ok
       ..headers.contentType = ContentType.json
       ..write(jsonEncode({'status': 'delivered'}));
+    await request.response.close();
+  }
+
+  Future<void> _handleHttpRecallFallback(HttpRequest request) async {
+    final body = await utf8.decoder.bind(request).join();
+    final decoded = jsonDecode(body);
+    if (decoded is! Map<String, dynamic>) {
+      request.response
+        ..statusCode = HttpStatus.badRequest
+        ..write('Invalid payload');
+      await request.response.close();
+      return;
+    }
+
+    final peerId = (decoded['senderId'] as String?) ?? '';
+    final msgId = (decoded['messageId'] as String?) ?? '';
+    final transferId = decoded['transferId'] as String?;
+    _cancelIncomingForRecall(transferId);
+    if (peerId.isNotEmpty && msgId.isNotEmpty) {
+      onMessageRecalled?.call(peerId, msgId);
+    }
+
+    request.response
+      ..statusCode = HttpStatus.ok
+      ..headers.contentType = ContentType.json
+      ..write(jsonEncode({'status': 'recalled'}));
     await request.response.close();
   }
 
@@ -1050,6 +1153,7 @@ class TransferEngine {
         if (_connections[conn.peerId] == conn) {
           _cleanupPeerWaiters(conn.peerId);
           _connections.remove(conn.peerId);
+          _failPendingTransfersForPeer(conn.peerId);
           onPeerDisconnected?.call(conn.peerId);
         }
       },
@@ -1061,6 +1165,7 @@ class TransferEngine {
         if (_connections[conn.peerId] == conn) {
           _cleanupPeerWaiters(conn.peerId);
           _connections.remove(conn.peerId);
+          _failPendingTransfersForPeer(conn.peerId);
           onPeerDisconnected?.call(conn.peerId);
         }
       },
@@ -1137,6 +1242,26 @@ class TransferEngine {
             status: MessageStatus.delivered,
             clearError: true,
           );
+        }
+        return;
+
+      case 'recall':
+        final msgId = (data['messageId'] as String?) ?? '';
+        final transferId = data['transferId'] as String?;
+        _cancelIncomingForRecall(transferId);
+        if (msgId.isNotEmpty) {
+          onMessageRecalled?.call(conn.peerId, msgId);
+        }
+        conn.sendJson({'type': 'recall_ack', 'messageId': msgId});
+        return;
+
+      case 'recall_ack':
+        final msgId = data['messageId'] as String?;
+        if (msgId != null) {
+          final completer = _pendingRecallAcks.remove(msgId);
+          if (completer != null && !completer.isCompleted) {
+            completer.complete(true);
+          }
         }
         return;
 
@@ -2296,6 +2421,104 @@ class TransferEngine {
       status: MessageStatus.cancelled,
       speedBytesPerSec: 0,
     );
+  }
+
+  Future<bool> _trySendRecallOnSocket(
+    _PeerConnection conn,
+    ChatMessage message,
+  ) async {
+    final completer = Completer<bool>();
+    _pendingRecallAcks[message.id] = completer;
+    try {
+      conn.sendJson({
+        'type': 'recall',
+        'messageId': message.id,
+        'transferId': message.transferId ?? '',
+        'senderId': _localInfo.id,
+      });
+      return await completer.future.timeout(
+        const Duration(milliseconds: 3500),
+        onTimeout: () {
+          _pendingRecallAcks.remove(message.id);
+          return false;
+        },
+      );
+    } catch (_) {
+      _pendingRecallAcks.remove(message.id);
+      return false;
+    }
+  }
+
+  Future<bool> recallMessage(PeerDevice peer, ChatMessage message) async {
+    final transferId = message.transferId;
+    if (transferId != null && transferId.isNotEmpty) {
+      final ack = _pendingWsChunkAcks.remove(transferId);
+      if (ack != null && !ack.isCompleted) ack.complete(false);
+      final offer = _outgoingOffers.remove(transferId);
+      if (offer != null) {
+        offer.acceptedOrTerminal = true;
+        offer.cancelled = true;
+        offer.activeUploadClient?.close(force: true);
+      }
+    }
+
+    final existing = _connections[peer.id];
+    if (existing != null && existing.socket.readyState == WebSocket.open) {
+      if (await _trySendRecallOnSocket(existing, message)) {
+        return true;
+      }
+      if (await _checkSocketAlive(existing)) {
+        return true;
+      }
+      await _dropConnection(peer.id, notify: false);
+    }
+
+    await connectToPeer(
+      peer.ip,
+      peer.port,
+      expectedFingerprint:
+          peer.certFingerprint.isNotEmpty ? peer.certFingerprint : null,
+      sourceHint: peer.discoverySource,
+    );
+    final fresh = _connections[peer.id];
+    if (fresh != null && fresh.socket.readyState == WebSocket.open) {
+      if (await _trySendRecallOnSocket(fresh, message)) {
+        return true;
+      }
+      if (await _checkSocketAlive(fresh)) {
+        return true;
+      }
+    }
+
+    return _sendHttpRecallFallback(peer, message);
+  }
+
+  Future<bool> _sendHttpRecallFallback(
+    PeerDevice peer,
+    ChatMessage message,
+  ) async {
+    final client = createPinnedHttpClient(
+      expectedFingerprint:
+          peer.certFingerprint.isNotEmpty ? peer.certFingerprint : null,
+      connectionTimeout: const Duration(seconds: 4),
+    );
+    try {
+      final uri = Uri.parse('https://${peer.ip}:${peer.port}/api/v1/recall');
+      final req = await client.postUrl(uri).timeout(const Duration(seconds: 4));
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({
+        'senderId': _localInfo.id,
+        'messageId': message.id,
+        'transferId': message.transferId ?? '',
+      }));
+      final resp = await req.close().timeout(const Duration(seconds: 5));
+      await resp.drain<void>();
+      return resp.statusCode == HttpStatus.ok;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<void> _deleteIfExists(File? file) async {

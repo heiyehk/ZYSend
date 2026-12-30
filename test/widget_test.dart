@@ -833,7 +833,7 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
 
-    expect(find.text('ZYSend v0.0.1'), findsOneWidget);
+    expect(find.text('ZYSend v0.0.2'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('github.com/heiyehk/ZYSend'), findsOneWidget);
     expect(find.text('Copyright © 2026 heiyehk'), findsOneWidget);
@@ -860,6 +860,132 @@ void main() {
     expect(find.byTooltip('الإعدادات'), findsOneWidget);
     final dir = Directionality.of(tester.element(find.byType(Scaffold).first));
     expect(dir, TextDirection.rtl);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'failed file card shows bottom-right resend button and 5-minute recall works',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final peer = PeerDevice(
+      id: 'peer-rr',
+      alias: '潮汐灯塔',
+      platform: DevicePlatform.android,
+      ip: '192.168.0.102',
+      port: 53318,
+      discoverySource: DiscoverySource.inbound,
+      isOnline: false,
+      isConnected: false,
+      isPinned: false,
+      lastSeen: DateTime.now(),
+    );
+
+    final tempDir = Directory.systemTemp.createTempSync('zysend_rr_');
+    addTearDown(() {
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    final now = DateTime.now();
+    final controller = AppController.forTesting(
+      settings: const AppSettings(
+        deviceId: 'self-1',
+        alias: 'HEIYEHK',
+        port: 53318,
+        localeCode: 'zh',
+      ),
+      interfaces: const [],
+      peers: [peer],
+      platformBridge: PlatformBridge(appDataDirOverride: tempDir),
+      debugAllowOfflineRecall: true,
+      conversations: {
+        peer.id: [
+          ChatMessage(
+            id: 'old-msg',
+            peerId: peer.id,
+            direction: MessageDirection.outgoing,
+            type: MessageType.text,
+            timestamp: now.subtract(const Duration(minutes: 6)),
+            status: MessageStatus.delivered,
+            text: '超过五分钟的历史消息',
+          ),
+          ChatMessage(
+            id: 'fresh-msg',
+            peerId: peer.id,
+            direction: MessageDirection.outgoing,
+            type: MessageType.text,
+            timestamp: now.subtract(const Duration(minutes: 1)),
+            status: MessageStatus.delivered,
+            text: '一分钟前刚发的消息',
+          ),
+          ChatMessage(
+            id: 'recalled-in',
+            peerId: peer.id,
+            direction: MessageDirection.incoming,
+            type: MessageType.text,
+            timestamp: now.subtract(const Duration(seconds: 30)),
+            status: MessageStatus.recalled,
+          ),
+          ChatMessage(
+            id: 'failed-file',
+            peerId: peer.id,
+            direction: MessageDirection.outgoing,
+            type: MessageType.file,
+            timestamp: now,
+            status: MessageStatus.failed,
+            fileName: 'ZYSend-Setup-0.0.1-windows-x64.exe',
+            fileSize: 9920780,
+            errorMessage: '连接 192.168.0.102:53318 超时',
+          ),
+        ],
+      },
+    );
+
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Failed file card shows resend icon button at bottom-right.
+    expect(find.byTooltip('重新发送'), findsOneWidget);
+    // Incoming recalled notice renders.
+    expect(find.text('对方撤回了一条消息'), findsOneWidget);
+
+    // Right-click on failed file card shows Resend in context menu.
+    await tester.tapAt(
+      tester.getCenter(find.text('ZYSend-Setup-0.0.1-windows-x64.exe')),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('重新发送'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    // Right-click on 6-minute-old outgoing message omits Recall.
+    await tester.tapAt(
+      tester.getCenter(find.text('超过五分钟的历史消息')),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('撤回'), findsNothing);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    // Right-click on 1-minute-old outgoing message shows Recall and replaces bubble.
+    await tester.tapAt(
+      tester.getCenter(find.text('一分钟前刚发的消息')),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('撤回'), findsOneWidget);
+    await tester.tap(find.text('撤回'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('一分钟前刚发的消息'), findsNothing);
+    expect(find.text('你撤回了一条消息'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

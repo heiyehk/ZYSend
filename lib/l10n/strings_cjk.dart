@@ -246,6 +246,15 @@ const Map<String, String> kStringsZh = {
   'scanCancelled': '已取消扫描',
   'savePathEmpty': '文件路径为空',
   'listSeparator': '、',
+  'resend': '重新发送',
+  'recall': '撤回',
+  'recalledBySelf': '你撤回了一条消息',
+  'recalledByPeer': '对方撤回了一条消息',
+  'recalledPreview': '[已撤回]',
+  'recallExpired': '超过 5 分钟无法撤回',
+  'recallFailedOffline': '撤回失败：对方离线或无法连接',
+  'sourceFileMissing': '源文件不存在或已被移动',
+  'disconnectedRetryHint': '连接已断开，可点击重新发送',
 };
 
 const Map<String, String> kStringsZhHant = {
@@ -494,6 +503,15 @@ const Map<String, String> kStringsZhHant = {
   'scanCancelled': '已取消掃描',
   'savePathEmpty': '檔案路徑為空',
   'listSeparator': '、',
+  'resend': '重新傳送',
+  'recall': '收回',
+  'recalledBySelf': '你收回了一則訊息',
+  'recalledByPeer': '對方收回了一則訊息',
+  'recalledPreview': '[已收回]',
+  'recallExpired': '超過 5 分鐘無法收回',
+  'recallFailedOffline': '收回失敗：對方離線或無法連線',
+  'sourceFileMissing': '來源檔案不存在或已被移動',
+  'disconnectedRetryHint': '連線已中斷，可點擊重新傳送',
 };
 
 const Map<String, String> kStringsJa = {
@@ -742,6 +760,15 @@ const Map<String, String> kStringsJa = {
   'scanCancelled': 'スキャンをキャンセルしました',
   'savePathEmpty': 'ファイルパスが空です',
   'listSeparator': '、',
+  'resend': '再送信',
+  'recall': '取り消す',
+  'recalledBySelf': 'メッセージを取り消しました',
+  'recalledByPeer': '相手がメッセージを取り消しました',
+  'recalledPreview': '[取り消し済み]',
+  'recallExpired': '5分を過ぎたため取り消せません',
+  'recallFailedOffline': '取り消しに失敗しました：相手がオフラインです',
+  'sourceFileMissing': '元のファイルが見つかりません',
+  'disconnectedRetryHint': '接続が切断されました。再送信できます',
 };
 
 const Map<String, String> kStringsKo = {
@@ -990,4 +1017,13 @@ const Map<String, String> kStringsKo = {
   'scanCancelled': '스캔이 취소되었습니다',
   'savePathEmpty': '파일 경로가 비어 있습니다',
   'listSeparator': ', ',
+  'resend': '다시 보내기',
+  'recall': '회수',
+  'recalledBySelf': '메시지를 회수했습니다',
+  'recalledByPeer': '상대방이 메시지를 회수했습니다',
+  'recalledPreview': '[회수됨]',
+  'recallExpired': '5분이 지나 회수할 수 없습니다',
+  'recallFailedOffline': '회수 실패: 상대방이 오프라인입니다',
+  'sourceFileMissing': '원본 파일을 찾을 수 없습니다',
+  'disconnectedRetryHint': '연결이 끊어졌습니다. 다시 보내기를 눌러주세요',
 };

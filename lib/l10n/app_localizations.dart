@@ -422,6 +422,15 @@ class AppLocalizations {
   String get scanCancelled => _t('scanCancelled');
   String get savePathEmpty => _t('savePathEmpty');
   String get listSeparator => _t('listSeparator');
+  String get resend => _t('resend');
+  String get recall => _t('recall');
+  String get recalledBySelf => _t('recalledBySelf');
+  String get recalledByPeer => _t('recalledByPeer');
+  String get recalledPreview => _t('recalledPreview');
+  String get recallExpired => _t('recallExpired');
+  String get recallFailedOffline => _t('recallFailedOffline');
+  String get sourceFileMissing => _t('sourceFileMissing');
+  String get disconnectedRetryHint => _t('disconnectedRetryHint');
 }
 
 class _AppLocalizationsDelegate

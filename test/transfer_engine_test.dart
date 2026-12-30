@@ -444,4 +444,153 @@ void main() {
       }
     }
   });
+
+  test('recall works over WSS and disconnect marks pending offers failed',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_recall_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final srcDir = Directory(p.join(tempRoot.path, 'src'));
+    await srcDir.create(recursive: true);
+
+    final bRecalledText = Completer<String>();
+    final bFileOffer = Completer<ChatMessage>();
+    final aOfferFailed = Completer<String>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Sender');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Receiver');
+
+    final engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'sender-1',
+        alias: 'Sender',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.1',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.failed &&
+            messageId == 'pending-file-1' &&
+            !aOfferFailed.isCompleted) {
+          aOfferFailed.complete(errorMessage ?? '');
+        }
+      },
+    );
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'receiver-1',
+        alias: 'Receiver',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.1',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+      onIncomingMessage: (msg) {
+        if (msg.isFileLike && !bFileOffer.isCompleted) {
+          bFileOffer.complete(msg);
+        }
+      },
+      onMessageRecalled: (peerId, messageId) {
+        if (messageId == 'txt-recall-1' && !bRecalledText.isCompleted) {
+          bRecalledText.complete(messageId);
+        }
+      },
+    );
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+
+      final peerB = await engineA.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+      );
+      expect(peerB, isNotNull);
+
+      final textMsg = ChatMessage(
+        id: 'txt-recall-1',
+        peerId: peerB!.id,
+        direction: MessageDirection.outgoing,
+        type: MessageType.text,
+        timestamp: DateTime.now(),
+        status: MessageStatus.sending,
+        text: 'Recall me within 5 minutes',
+      );
+      expect(await engineA.sendText(peerB, textMsg), isTrue);
+
+      final recalledOk = await engineA.recallMessage(
+        peerB,
+        textMsg.copyWith(status: MessageStatus.delivered),
+      );
+      expect(recalledOk, isTrue);
+      expect(
+        await bRecalledText.future.timeout(const Duration(seconds: 3)),
+        'txt-recall-1',
+      );
+
+      final sampleFile = File(p.join(srcDir.path, 'disconnect.bin'));
+      await sampleFile.writeAsBytes(List<int>.filled(1024, 7), flush: true);
+      final fileMsg = ChatMessage(
+        id: 'pending-file-1',
+        peerId: peerB.id,
+        direction: MessageDirection.outgoing,
+        type: MessageType.file,
+        timestamp: DateTime.now(),
+        status: MessageStatus.sending,
+        transferId: 'tr-disconnect-1',
+        fileName: 'disconnect.bin',
+        fileSize: 1024,
+        mimeType: 'application/octet-stream',
+        localPath: sampleFile.path,
+        downloadToken: 'tok-1',
+      );
+      expect(
+        await engineA.sendFileMessage(
+          peerB,
+          fileMsg,
+          PickedLocalFile(
+            path: sampleFile.path,
+            name: 'disconnect.bin',
+            size: 1024,
+            mimeType: 'application/octet-stream',
+          ),
+        ),
+        isTrue,
+      );
+      await bFileOffer.future.timeout(const Duration(seconds: 3));
+
+      // Closing B drops the WSS connection; A must fail the pending offer.
+      await engineB.stop();
+      final failReason =
+          await aOfferFailed.future.timeout(const Duration(seconds: 3));
+      expect(failReason, isNotEmpty);
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
 }

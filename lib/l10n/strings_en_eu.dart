@@ -246,6 +246,15 @@ const Map<String, String> kStringsEn = {
   'scanCancelled': 'Scan cancelled',
   'savePathEmpty': 'File path is empty',
   'listSeparator': ', ',
+  'resend': 'Resend',
+  'recall': 'Recall',
+  'recalledBySelf': 'You recalled a message',
+  'recalledByPeer': 'Peer recalled a message',
+  'recalledPreview': '[Recalled]',
+  'recallExpired': 'Cannot recall after 5 minutes',
+  'recallFailedOffline': 'Recall failed: peer is offline',
+  'sourceFileMissing': 'Source file not found or moved',
+  'disconnectedRetryHint': 'Disconnected; tap to resend',
 };
 
 const Map<String, String> kStringsEs = {
@@ -494,6 +503,15 @@ const Map<String, String> kStringsEs = {
   'scanCancelled': 'Escaneo cancelado',
   'savePathEmpty': 'Ruta vacía',
   'listSeparator': ', ',
+  'resend': 'Reenviar',
+  'recall': 'Retirar',
+  'recalledBySelf': 'Retiraste un mensaje',
+  'recalledByPeer': 'El contacto retiró un mensaje',
+  'recalledPreview': '[Retirado]',
+  'recallExpired': 'No se puede retirar tras 5 minutos',
+  'recallFailedOffline': 'Error al retirar: contacto desconectado',
+  'sourceFileMissing': 'No se encuentra el archivo original',
+  'disconnectedRetryHint': 'Desconectado; pulsa para reenviar',
 };
 
 const Map<String, String> kStringsFr = {
@@ -742,6 +760,15 @@ const Map<String, String> kStringsFr = {
   'scanCancelled': 'Scan annulé',
   'savePathEmpty': 'Chemin vide',
   'listSeparator': ', ',
+  'resend': 'Renvoyer',
+  'recall': 'Retirer',
+  'recalledBySelf': 'Vous avez retiré un message',
+  'recalledByPeer': 'Le pair a retiré un message',
+  'recalledPreview': '[Retiré]',
+  'recallExpired': 'Impossible de retirer après 5 minutes',
+  'recallFailedOffline': 'Échec du retrait : pair hors ligne',
+  'sourceFileMissing': 'Fichier source introuvable ou déplacé',
+  'disconnectedRetryHint': 'Déconnecté ; appuyez pour renvoyer',
 };
 
 const Map<String, String> kStringsDe = {
@@ -990,6 +1017,15 @@ const Map<String, String> kStringsDe = {
   'scanCancelled': 'Scan abgebrochen',
   'savePathEmpty': 'Leerer Pfad',
   'listSeparator': ', ',
+  'resend': 'Erneut senden',
+  'recall': 'Zurückziehen',
+  'recalledBySelf': 'Du hast eine Nachricht zurückgezogen',
+  'recalledByPeer': 'Gegenüber hat eine Nachricht zurückgezogen',
+  'recalledPreview': '[Zurückgezogen]',
+  'recallExpired': 'Nach 5 Minuten nicht mehr widerrufbar',
+  'recallFailedOffline': 'Widerruf fehlgeschlagen: Gerät offline',
+  'sourceFileMissing': 'Quelldatei nicht gefunden oder verschoben',
+  'disconnectedRetryHint': 'Verbindung getrennt; tippen zum erneuten Senden',
 };
 
 const Map<String, String> kStringsPt = {
@@ -1238,6 +1274,15 @@ const Map<String, String> kStringsPt = {
   'scanCancelled': 'Busca cancelada',
   'savePathEmpty': 'Caminho vazio',
   'listSeparator': ', ',
+  'resend': 'Reenviar',
+  'recall': 'Recolher',
+  'recalledBySelf': 'Você recolheu uma mensagem',
+  'recalledByPeer': 'O contato recolheu uma mensagem',
+  'recalledPreview': '[Recolhida]',
+  'recallExpired': 'Não é possível recolher após 5 minutos',
+  'recallFailedOffline': 'Falha ao recolher: contato offline',
+  'sourceFileMissing': 'Arquivo original não encontrado ou movido',
+  'disconnectedRetryHint': 'Desconectado; toque para reenviar',
 };
 
 const Map<String, String> kStringsRu = {
@@ -1486,4 +1531,13 @@ const Map<String, String> kStringsRu = {
   'scanCancelled': 'Поиск отменён',
   'savePathEmpty': 'Пустой путь',
   'listSeparator': ', ',
+  'resend': 'Отправить снова',
+  'recall': 'Отозвать',
+  'recalledBySelf': 'Вы отозвали сообщение',
+  'recalledByPeer': 'Собеседник отозвал сообщение',
+  'recalledPreview': '[Отозвано]',
+  'recallExpired': 'Нельзя отозвать спустя 5 минут',
+  'recallFailedOffline': 'Ошибка отзыва: устройство не в сети',
+  'sourceFileMissing': 'Исходный файл не найден или перемещён',
+  'disconnectedRetryHint': 'Соединение потеряно; нажмите для повтора',
 };

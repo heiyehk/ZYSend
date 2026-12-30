@@ -489,15 +489,21 @@ class _ChatPaneState extends State<ChatPane> {
                     final msg = messages[messages.length - 1 - index];
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 10),
-                      child: msg.type == MessageType.text
-                          ? _TextBubble(
-                              message: msg,
-                              controller: widget.controller,
+                      child: msg.isRecalled
+                          ? _RecalledNotice(
+                              text: msg.isOutgoing
+                                  ? l10n.recalledBySelf
+                                  : l10n.recalledByPeer,
                             )
-                          : _FileTransferCard(
-                              message: msg,
-                              controller: widget.controller,
-                            ),
+                          : (msg.type == MessageType.text
+                              ? _TextBubble(
+                                  message: msg,
+                                  controller: widget.controller,
+                                )
+                              : _FileTransferCard(
+                                  message: msg,
+                                  controller: widget.controller,
+                                )),
                     );
                   },
                 ),
@@ -628,6 +634,66 @@ class _TextBubble extends StatelessWidget {
   final ChatMessage message;
   final AppController controller;
 
+  Future<void> _showTextContextMenu(
+    BuildContext context,
+    Offset globalPosition,
+  ) async {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final text = message.text ?? '';
+    final canResend =
+        message.isOutgoing && message.status == MessageStatus.failed;
+    final canRecall = message.canRecallAt(DateTime.now());
+
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        PopupMenuItem<String>(
+          value: 'copy',
+          child: Text(l10n.copy),
+        ),
+        if (canResend)
+          PopupMenuItem<String>(
+            value: 'resend',
+            child: Text(l10n.resend),
+          ),
+        if (canRecall)
+          PopupMenuItem<String>(
+            value: 'recall',
+            child: Text(
+              l10n.recall,
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          ),
+      ],
+    );
+    if (action == null || !context.mounted) return;
+    switch (action) {
+      case 'copy':
+        Clipboard.setData(ClipboardData(text: text));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(l10n.textCopied),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        break;
+      case 'resend':
+        await controller.retryText(message);
+        break;
+      case 'recall':
+        await controller.recallMessage(message);
+        break;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -650,37 +716,11 @@ class _TextBubble extends StatelessWidget {
         ),
         child: GestureDetector(
           behavior: HitTestBehavior.translucent,
-          onSecondaryTapDown: (details) async {
-            final overlay =
-                Overlay.of(context).context.findRenderObject() as RenderBox?;
-            if (overlay == null) return;
-            final action = await showMenu<String>(
-              context: context,
-              position: RelativeRect.fromRect(
-                Rect.fromLTWH(
-                  details.globalPosition.dx,
-                  details.globalPosition.dy,
-                  0,
-                  0,
-                ),
-                Offset.zero & overlay.size,
-              ),
-              items: [
-                PopupMenuItem<String>(
-                  value: 'copy',
-                  child: Text(l10n.copy),
-                ),
-              ],
-            );
-            if (action == 'copy' && context.mounted) {
-              Clipboard.setData(ClipboardData(text: text));
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(l10n.textCopied),
-                  duration: const Duration(seconds: 2),
-                ),
-              );
-            }
+          onSecondaryTapDown: (details) =>
+              unawaited(_showTextContextMenu(context, details.globalPosition)),
+          onLongPressStart: (details) {
+            HapticFeedback.mediumImpact();
+            unawaited(_showTextContextMenu(context, details.globalPosition));
           },
           child: Container(
             padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
@@ -700,6 +740,38 @@ class _TextBubble extends StatelessWidget {
                 SelectableText(
                   text,
                   style: TextStyle(fontSize: 15, color: fg, height: 1.42),
+                  contextMenuBuilder: (ctx, editableTextState) {
+                    final items = List<ContextMenuButtonItem>.from(
+                      editableTextState.contextMenuButtonItems,
+                    );
+                    if (message.isOutgoing &&
+                        message.status == MessageStatus.failed) {
+                      items.add(
+                        ContextMenuButtonItem(
+                          label: l10n.resend,
+                          onPressed: () {
+                            ContextMenuController.removeAny();
+                            unawaited(controller.retryText(message));
+                          },
+                        ),
+                      );
+                    }
+                    if (message.canRecallAt(DateTime.now())) {
+                      items.add(
+                        ContextMenuButtonItem(
+                          label: l10n.recall,
+                          onPressed: () {
+                            ContextMenuController.removeAny();
+                            unawaited(controller.recallMessage(message));
+                          },
+                        ),
+                      );
+                    }
+                    return AdaptiveTextSelectionToolbar.buttonItems(
+                      anchors: editableTextState.contextMenuAnchors,
+                      buttonItems: items,
+                    );
+                  },
                 ),
                 if (urls.isNotEmpty) ...[
                   const SizedBox(height: 8),
@@ -812,16 +884,45 @@ class _TextBubble extends StatelessWidget {
                   ],
                 ),
                 if (outgoing &&
-                    message.status == MessageStatus.failed &&
-                    message.errorMessage != null &&
-                    message.errorMessage!.isNotEmpty) ...[
+                    message.status == MessageStatus.failed) ...[
                   const SizedBox(height: 4),
-                  Text(
-                    message.errorMessage!,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: Color(0xFFFDE68A),
-                    ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      if (message.errorMessage != null &&
+                          message.errorMessage!.isNotEmpty)
+                        Flexible(
+                          child: Text(
+                            message.errorMessage!,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Color(0xFFFDE68A),
+                            ),
+                          ),
+                        ),
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: l10n.resend,
+                        child: Material(
+                          color: Colors.white.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(8),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => controller.retryText(message),
+                            child: const SizedBox(
+                              width: 26,
+                              height: 26,
+                              child: Icon(
+                                Icons.refresh_rounded,
+                                size: 15,
+                                color: Color(0xFFFDE68A),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ],
@@ -986,8 +1087,18 @@ class _FileTransferCard extends StatelessWidget {
     final fileName = message.fileName ?? '';
     final isDesktop = controller.platformBridge.isDesktop;
     final isAndroid = controller.platformBridge.isAndroid;
+    final theme = Theme.of(context);
+    final canResend = message.isOutgoing &&
+        (message.status == MessageStatus.failed ||
+            message.status == MessageStatus.cancelled);
+    final canRecall = message.canRecallAt(DateTime.now());
 
     final items = <PopupMenuEntry<String>>[
+      if (canResend)
+        PopupMenuItem<String>(
+          value: 'resend',
+          child: Text(l10n.resend),
+        ),
       if (isImage && (hasLocalFile || hasContentUri))
         PopupMenuItem<String>(
           value: 'copy_image',
@@ -1028,6 +1139,14 @@ class _FileTransferCard extends StatelessWidget {
           value: 'copy_path',
           child: Text(l10n.copyFilePath),
         ),
+      if (canRecall)
+        PopupMenuItem<String>(
+          value: 'recall',
+          child: Text(
+            l10n.recall,
+            style: TextStyle(color: theme.colorScheme.error),
+          ),
+        ),
     ];
 
     if (items.isEmpty) return;
@@ -1041,6 +1160,12 @@ class _FileTransferCard extends StatelessWidget {
     );
     if (action == null || !context.mounted) return;
     switch (action) {
+      case 'resend':
+        await controller.retryFile(message);
+        break;
+      case 'recall':
+        await controller.recallMessage(message);
+        break;
       case 'copy_image':
         await _copyImage(context);
         break;
@@ -1125,6 +1250,9 @@ class _FileTransferCard extends StatelessWidget {
         : '';
     final canOpenFile = message.status == MessageStatus.completed &&
         (hasLocalFile || hasContentUri);
+    final canResend = outgoing &&
+        (message.status == MessageStatus.failed ||
+            message.status == MessageStatus.cancelled);
     final canRevealFolder = controller.platformBridge.isDesktop && hasLocalFile;
     final openLabel = controller.platformBridge.isAndroid &&
             ((message.fileName ?? '').toLowerCase().endsWith('.apk') ||
@@ -1197,7 +1325,9 @@ class _FileTransferCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
+                        crossAxisAlignment: canResend
+                            ? CrossAxisAlignment.end
+                            : CrossAxisAlignment.center,
                         children: [
                           Container(
                             width: 40,
@@ -1240,12 +1370,53 @@ class _FileTransferCard extends StatelessWidget {
                                             ? theme.colorScheme.error
                                             : colors.mutedText,
                                   ),
-                                  maxLines: 1,
+                                  maxLines: canResend ? 2 : 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ],
                             ),
                           ),
+                          if (canResend) ...[
+                            const SizedBox(width: 8),
+                            Tooltip(
+                              message: l10n.resend,
+                              child: Material(
+                                color: message.status == MessageStatus.failed
+                                    ? theme.colorScheme.error
+                                        .withValues(alpha: 0.1)
+                                    : theme.colorScheme.primary
+                                        .withValues(alpha: 0.11),
+                                borderRadius: BorderRadius.circular(9),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(9),
+                                  onTap: () => controller.retryFile(message),
+                                  child: Container(
+                                    width: 32,
+                                    height: 32,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(9),
+                                      border: Border.all(
+                                        color: message.status ==
+                                                MessageStatus.failed
+                                            ? theme.colorScheme.error
+                                                .withValues(alpha: 0.25)
+                                            : theme.colorScheme.primary
+                                                .withValues(alpha: 0.22),
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      Icons.refresh_rounded,
+                                      size: 18,
+                                      color:
+                                          message.status == MessageStatus.failed
+                                              ? theme.colorScheme.error
+                                              : theme.colorScheme.primary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                           if (canOpenFile) ...[
                             const SizedBox(width: 10),
                             IntrinsicWidth(
@@ -1453,6 +1624,30 @@ class _FileTransferCard extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RecalledNotice extends StatelessWidget {
+  const _RecalledNotice({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.zyColors;
+    return Center(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        decoration: BoxDecoration(
+          color: colors.mutedSurface,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          text,
+          style: TextStyle(fontSize: 12, color: colors.mutedText),
         ),
       ),
     );

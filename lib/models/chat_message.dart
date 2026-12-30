@@ -30,7 +30,8 @@ enum MessageStatus {
   transferring,
   completed,
   rejected,
-  cancelled;
+  cancelled,
+  recalled;
 
   static MessageStatus fromName(String? value) {
     for (final item in MessageStatus.values) {
@@ -83,8 +84,22 @@ class ChatMessage {
   final String? downloadToken;
   final String? errorMessage;
 
+  static const Duration recallWindow = Duration(minutes: 5);
+
   bool get isOutgoing => direction == MessageDirection.outgoing;
   bool get isFileLike => type == MessageType.file || type == MessageType.image;
+  bool get isRecalled => status == MessageStatus.recalled;
+
+  /// Returns true if an outgoing message can still be recalled at [now].
+  bool canRecallAt(DateTime now) {
+    if (!isOutgoing) return false;
+    final recallable = status == MessageStatus.delivered ||
+        status == MessageStatus.pendingAccept ||
+        status == MessageStatus.transferring ||
+        status == MessageStatus.completed;
+    if (!recallable) return false;
+    return now.difference(timestamp) <= recallWindow;
+  }
 
   double get progress {
     final total = fileSize ?? 0;
@@ -114,6 +129,8 @@ class ChatMessage {
     String? downloadToken,
     String? errorMessage,
     bool clearError = false,
+    bool clearText = false,
+    bool clearFilePaths = false,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -122,14 +139,14 @@ class ChatMessage {
       type: type ?? this.type,
       timestamp: timestamp ?? this.timestamp,
       status: status ?? this.status,
-      text: text ?? this.text,
+      text: clearText ? null : (text ?? this.text),
       transferId: transferId ?? this.transferId,
       fileName: fileName ?? this.fileName,
       fileSize: fileSize ?? this.fileSize,
       mimeType: mimeType ?? this.mimeType,
-      localPath: localPath ?? this.localPath,
-      contentUri: contentUri ?? this.contentUri,
-      displayPath: displayPath ?? this.displayPath,
+      localPath: clearFilePaths ? null : (localPath ?? this.localPath),
+      contentUri: clearFilePaths ? null : (contentUri ?? this.contentUri),
+      displayPath: clearFilePaths ? null : (displayPath ?? this.displayPath),
       transferredBytes: transferredBytes ?? this.transferredBytes,
       speedBytesPerSec: speedBytesPerSec ?? this.speedBytesPerSec,
       downloadToken: downloadToken ?? this.downloadToken,
@@ -138,11 +155,12 @@ class ChatMessage {
   }
 
   String toPreviewText() {
+    if (isRecalled) return '[已撤回]';
     if (type == MessageType.text) {
       return (text ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
     }
-    final name = fileName ?? '文件';
-    return type == MessageType.image ? '[图片] $name' : '[文件] $name';
+    final name = fileName ?? 'file';
+    return type == MessageType.image ? '[Image] $name' : '[File] $name';
   }
 
   Map<String, dynamic> toJson() => {

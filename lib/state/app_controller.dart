@@ -46,7 +46,8 @@ class AppController extends ChangeNotifier {
     UpdateService? updateService,
     this._autoStartNetwork = true,
   })  : platformBridge = platformBridge ?? PlatformBridge(),
-        updateService = updateService ?? const UpdateService() {
+        updateService = updateService ?? const UpdateService(),
+        debugAllowOfflineRecall = false {
     _storage = StorageService(this.platformBridge);
     _discovery = DiscoveryService(
       onPeerFound: _handlePeerDiscovered,
@@ -71,6 +72,7 @@ class AppController extends ChangeNotifier {
     this._windowsSendToEnabled = true,
     this._deviceModel = 'Windows PC',
     this._nativeDeviceName = 'HEIYEHK',
+    this.debugAllowOfflineRecall = false,
     String localCertFingerprint =
         'A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90',
   })  : platformBridge = platformBridge ?? PlatformBridge(),
@@ -108,11 +110,12 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  static const String appVersion = '0.0.1';
+  static const String appVersion = '0.0.2';
 
   final PlatformBridge platformBridge;
   final UpdateService updateService;
   final bool _autoStartNetwork;
+  final bool debugAllowOfflineRecall;
   final Uuid _uuid = const Uuid();
   late final StorageService _storage;
   late final DiscoveryService _discovery;
@@ -360,6 +363,9 @@ class AppController extends ChangeNotifier {
       onPeerProfileUpdated: _handlePeerProfileUpdated,
       onIncomingMessage: _handleIncomingMessage,
       onMessageUpdated: _handleMessageUpdated,
+      onMessageRecalled: (peerId, messageId) {
+        unawaited(_handleRemoteMessageRecalled(peerId, messageId));
+      },
     );
     _engine = engine;
 
@@ -1083,14 +1089,180 @@ class AppController extends ChangeNotifier {
   Future<void> retryText(ChatMessage message) async {
     final peer = _peers[message.peerId];
     final engine = _engine;
-    if (peer == null || engine == null) return;
-    _handleMessageUpdated(
-      message.peerId,
-      message.id,
+    if (peer == null) return;
+    if (peer.certificateMismatch) {
+      _emitToast(l10n.certificateChangedSendWarning);
+      return;
+    }
+    if (engine == null) {
+      _handleMessageUpdated(
+        message.peerId,
+        message.id,
+        status: MessageStatus.failed,
+        errorMessage: l10n.networkNotStarted,
+      );
+      return;
+    }
+    final list = _conversations[message.peerId];
+    var updated = message.copyWith(
+      timestamp: DateTime.now(),
       status: MessageStatus.sending,
       clearError: true,
     );
-    await engine.sendText(peer, message);
+    if (list != null) {
+      final idx = list.indexWhere((m) => m.id == message.id);
+      if (idx >= 0) {
+        list[idx] = updated;
+        unawaited(_storage.saveMessages(message.peerId, list));
+      }
+    }
+    notifyListeners();
+    await engine.sendText(peer, updated);
+  }
+
+  Future<void> retryFile(ChatMessage message) async {
+    final peer = _peers[message.peerId];
+    if (peer == null) return;
+    if (peer.certificateMismatch) {
+      _emitToast(l10n.certificateChangedSendWarning);
+      return;
+    }
+    final engine = _engine;
+    if (engine == null) {
+      _handleMessageUpdated(
+        message.peerId,
+        message.id,
+        status: MessageStatus.failed,
+        errorMessage: l10n.networkNotStarted,
+      );
+      return;
+    }
+    final localPath = message.localPath;
+    if (localPath == null || localPath.isEmpty) {
+      _emitToast(l10n.sourceFileMissing);
+      return;
+    }
+    final file = File(localPath);
+    if (!await file.exists()) {
+      _emitToast(l10n.sourceFileMissing);
+      return;
+    }
+    final fileSize = await file.length();
+    final fileName = message.fileName ?? localPath.split(RegExp(r'[\\/]')).last;
+    final mimeType = message.mimeType ?? 'application/octet-stream';
+    final picked = PickedLocalFile(
+      path: localPath,
+      name: fileName,
+      size: fileSize,
+      mimeType: mimeType,
+    );
+    final updated = message.copyWith(
+      timestamp: DateTime.now(),
+      status: MessageStatus.sending,
+      transferId: _uuid.v4(),
+      downloadToken: _uuid.v4(),
+      fileSize: fileSize,
+      transferredBytes: 0,
+      speedBytesPerSec: 0,
+      clearError: true,
+    );
+    final list = _conversations[message.peerId];
+    if (list != null) {
+      final idx = list.indexWhere((m) => m.id == message.id);
+      if (idx >= 0) {
+        list[idx] = updated;
+        unawaited(_storage.saveMessages(message.peerId, list));
+      }
+    }
+    notifyListeners();
+    await engine.sendFileMessage(peer, updated, picked);
+  }
+
+  Future<bool> recallMessage(ChatMessage message) async {
+    if (!message.canRecallAt(DateTime.now())) {
+      _emitToast(l10n.recallExpired);
+      return false;
+    }
+    final engine = _engine;
+    if (engine == null) {
+      if (debugAllowOfflineRecall) {
+        await _applyMessageRecalled(message.peerId, message.id);
+        return true;
+      }
+      _emitToast(l10n.networkNotStarted);
+      return false;
+    }
+    final peer = _peers[message.peerId];
+    if (peer == null) return false;
+    final ok = await engine.recallMessage(peer, message);
+    if (!ok) {
+      _emitToast(l10n.recallFailedOffline);
+      return false;
+    }
+    await _applyMessageRecalled(message.peerId, message.id);
+    return true;
+  }
+
+  Future<void> _handleRemoteMessageRecalled(
+    String peerId,
+    String messageId,
+  ) async {
+    _pendingIncomingRequests.removeWhere((r) => r.message.id == messageId);
+    await _ensureConversationLoaded(peerId);
+    final list = _conversations[peerId];
+    if (list != null) {
+      final idx = list.indexWhere((m) => m.id == messageId);
+      if (idx >= 0) {
+        final msg = list[idx];
+        final path = msg.localPath;
+        if (!msg.isOutgoing &&
+            path != null &&
+            path.isNotEmpty &&
+            _saveDirectoryPath.isNotEmpty &&
+            path.toLowerCase().startsWith(_saveDirectoryPath.toLowerCase())) {
+          try {
+            final f = File(path);
+            if (await f.exists()) {
+              await f.delete();
+            }
+          } catch (_) {
+            // Ignore cleanup failure if the file is open elsewhere.
+          }
+        }
+      }
+    }
+    await _applyMessageRecalled(peerId, messageId);
+  }
+
+  Future<void> _applyMessageRecalled(String peerId, String messageId) async {
+    _pendingIncomingRequests.removeWhere((r) => r.message.id == messageId);
+    final list = _conversations[peerId];
+    if (list == null) return;
+    final idx = list.indexWhere((m) => m.id == messageId);
+    if (idx < 0) return;
+
+    final prev = list[idx];
+    if (prev.isRecalled) return;
+    list[idx] = prev.copyWith(
+      status: MessageStatus.recalled,
+      transferredBytes: 0,
+      speedBytesPerSec: 0,
+      clearText: true,
+      clearFilePaths: true,
+      clearError: true,
+    );
+
+    if (idx == list.length - 1) {
+      final peer = _peers[peerId];
+      if (peer != null) {
+        _peers[peerId] = peer.copyWith(
+          lastMessagePreview: l10n.recalledPreview,
+        );
+        unawaited(_persistKnownPeers());
+      }
+    }
+    notifyListeners();
+    unawaited(_storage.saveMessages(peerId, list));
   }
 
   Future<void> pickAndSendFiles(

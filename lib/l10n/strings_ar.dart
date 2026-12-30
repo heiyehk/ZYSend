@@ -246,4 +246,13 @@ const Map<String, String> kStringsAr = {
   'scanCancelled': 'تم إلغاء الفحص',
   'savePathEmpty': 'المسار فارغ',
   'listSeparator': '، ',
+  'resend': 'إعادة الإرسال',
+  'recall': 'استرجاع',
+  'recalledBySelf': 'قمت باسترجاع رسالة',
+  'recalledByPeer': 'قام الطرف الآخر باسترجاع رسالة',
+  'recalledPreview': '[تم الاسترجاع]',
+  'recallExpired': 'لا يمكن الاسترجاع بعد مرور 5 دقائق',
+  'recallFailedOffline': 'فشل الاسترجاع: الجهاز غير متصل',
+  'sourceFileMissing': 'الملف الأصلي غير موجود أو تم نقله',
+  'disconnectedRetryHint': 'انقطع الاتصال؛ اضغط لإعادة الإرسال',
 };
