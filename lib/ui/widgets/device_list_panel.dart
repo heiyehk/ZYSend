@@ -234,8 +234,7 @@ class DeviceListPanel extends StatelessWidget {
                         return _PeerTile(
                           peer: peer,
                           selected: selected,
-                          isWhitelisted:
-                            controller.isPeerWhitelistAutoAcceptActive(peer.id),
+                          isWhitelisted: controller.isPeerWhitelisted(peer.id),
                           onTap: () => onSelectPeer(peer),
                           onShowContextMenu: (globalPosition) =>
                               showPeerContextMenu(

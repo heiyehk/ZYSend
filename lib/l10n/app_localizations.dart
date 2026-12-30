@@ -320,8 +320,6 @@ class AppLocalizations {
   String get settingLanguageSubtitle => _t('settingLanguageSubtitle');
   String get languageSystem => _t('languageSystem');
   String get settingReceiveMode => _t('settingReceiveMode');
-  String get receiveAskLabel => _t('receiveAskLabel');
-  String get receiveAskDesc => _t('receiveAskDesc');
   String get receiveWhitelistLabel => _t('receiveWhitelistLabel');
   String get receiveWhitelistDesc => _t('receiveWhitelistDesc');
   String get receiveAutoLabel => _t('receiveAutoLabel');
@@ -437,7 +435,6 @@ class AppLocalizations {
   String stagedFilesSummary(int count, String size) =>
       _t('stagedFilesSummary', {'count': '$count', 'size': size});
   String get removeAttachment => _t('removeAttachment');
-  String get whitelistInactiveHint => _t('whitelistInactiveHint');
 }
 
 class _AppLocalizationsDelegate

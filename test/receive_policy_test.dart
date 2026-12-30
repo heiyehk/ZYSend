@@ -11,7 +11,7 @@ import 'package:zysend/state/app_controller.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('AppController enforces ask, whitelist, and autoAccept receive modes',
+  test('AppController enforces whitelist (default) and autoAccept receive modes',
       () async {
     final tempRoot = await Directory.systemTemp.createTemp('zysend_policy_');
     try {
@@ -23,6 +23,13 @@ void main() {
       );
       expect(migrated.receiveMode, ReceiveMode.autoAccept);
       expect(migrated.windowsSendToInitialized, isFalse);
+
+      final migratedAsk = AppSettings.fromJson(
+        const {'receiveMode': 'ask'},
+        fallbackDeviceId: 'self',
+        fallbackAlias: 'Me',
+      );
+      expect(migratedAsk.receiveMode, ReceiveMode.whitelist);
 
       final roundTripped = AppSettings.fromJson(
         migrated.copyWith(windowsSendToInitialized: true).toJson(),
@@ -47,14 +54,13 @@ void main() {
         settings: const AppSettings(
           deviceId: 'self',
           alias: 'Me',
-          receiveMode: ReceiveMode.ask,
         ),
         interfaces: const [],
         peers: [peer],
         platformBridge: PlatformBridge(appDataDirOverride: tempRoot),
       );
 
-      // 1. Default 'ask' mode queues unpaired text message instead of appending directly.
+      // 1. Default 'whitelist' mode queues non-whitelisted text message.
       controller.debugSimulateIncomingMessage(
         ChatMessage(
           id: 't1',
@@ -79,7 +85,6 @@ void main() {
       expect(controller.isPeerWhitelisted(peer.id), isTrue);
 
       // 2. 'whitelist' mode skips prompt for whitelisted peer, prompts non-whitelisted peer.
-      await controller.setReceiveMode(ReceiveMode.whitelist);
       controller.debugSimulateIncomingMessage(
         ChatMessage(
           id: 't2',
@@ -212,7 +217,7 @@ void main() {
     }
   });
 
-  test('toggleWhitelistPeer upgrades ask mode and drains waiting requests',
+  test('toggleWhitelistPeer drains waiting requests in whitelist mode',
       () async {
     final tempRoot = await Directory.systemTemp.createTemp('zysend_wl_');
     try {
@@ -232,7 +237,6 @@ void main() {
         settings: const AppSettings(
           deviceId: 'self',
           alias: 'Me',
-          receiveMode: ReceiveMode.ask,
         ),
         interfaces: const [],
         peers: [peer],
@@ -265,23 +269,21 @@ void main() {
       );
       expect(controller.pendingIncomingCount, 2);
       expect(controller.messagesFor(peer.id), isEmpty);
-      expect(controller.isPeerWhitelistAutoAcceptActive(peer.id), isFalse);
+      expect(controller.isPeerWhitelisted(peer.id), isFalse);
 
-      // Toggling per-peer whitelist upgrades ReceiveMode.ask -> ReceiveMode.whitelist.
+      // Toggling per-peer whitelist enables auto-accept and drains waiting requests.
       await controller.toggleWhitelistPeer(peer.id);
       expect(controller.settings.receiveMode, ReceiveMode.whitelist);
       expect(controller.isPeerWhitelisted(peer.id), isTrue);
-      expect(controller.isPeerWhitelistAutoAcceptActive(peer.id), isTrue);
       expect(controller.pendingIncomingCount, 0);
       expect(
         controller.messagesFor(peer.id).map((m) => m.id).toList(),
         ['wl-file-1', 'wl-text-1'],
       );
 
-      // Explicitly turning global receive mode back to ask disables whitelist auto-accept.
-      await controller.setReceiveMode(ReceiveMode.ask);
-      expect(controller.isPeerWhitelisted(peer.id), isTrue);
-      expect(controller.isPeerWhitelistAutoAcceptActive(peer.id), isFalse);
+      // Removing peer from whitelist prompts for subsequent incoming files again.
+      await controller.toggleWhitelistPeer(peer.id);
+      expect(controller.isPeerWhitelisted(peer.id), isFalse);
       controller.debugSimulateIncomingMessage(
         ChatMessage(
           id: 'wl-file-2',
@@ -446,7 +448,6 @@ void main() {
         settings: const AppSettings(
           deviceId: 'self',
           alias: 'Me',
-          receiveMode: ReceiveMode.ask,
         ),
         interfaces: const [],
         peers: [peer],

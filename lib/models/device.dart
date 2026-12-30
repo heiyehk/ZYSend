@@ -99,7 +99,7 @@ class LocalDeviceInfo {
       alias: (json['alias'] as String?) ?? '未知设备',
       platform: DevicePlatform.fromName(json['platform'] as String?),
       port: (json['port'] as num?)?.toInt() ?? 53318,
-      version: (json['version'] as String?) ?? '0.0.3',
+      version: (json['version'] as String?) ?? '0.0.4',
       localIps: rawIps is List
           ? rawIps.whereType<String>().toList()
           : const <String>[],

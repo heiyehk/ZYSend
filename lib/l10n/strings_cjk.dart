@@ -162,12 +162,10 @@ const Map<String, String> kStringsZh = {
   'settingLanguageSubtitle': '切换界面语言与默认随机昵称风格',
   'languageSystem': '跟随系统',
   'settingReceiveMode': '接收方式',
-  'receiveAskLabel': '关闭',
-  'receiveAskDesc': '收到未配对设备的消息或文件时弹窗提醒确认',
-  'receiveWhitelistLabel': '白名单',
-  'receiveWhitelistDesc': '仅白名单设备自动接收，其他设备弹窗确认',
-  'receiveAutoLabel': '默认接收',
-  'receiveAutoDesc': '自动接收所有在线设备发来的消息与文件',
+  'receiveWhitelistLabel': '仅白名单',
+  'receiveWhitelistDesc': '白名单设备自动接收，其他设备弹窗确认',
+  'receiveAutoLabel': '全部接收',
+  'receiveAutoDesc': '所有在线设备发来的消息与文件均自动接收',
   'whitelistedDevicesCount': '白名单设备（{count}）',
   'settingSaveLocation': '文件保存位置',
   'androidDownloadsPath': 'Download/ZYSend（系统公开下载目录）',
@@ -260,7 +258,6 @@ const Map<String, String> kStringsZh = {
   'composerPlaceholderWithFiles': '添加附言，或按 Enter 直接发送',
   'stagedFilesSummary': '待发送 {count} 个文件 · {size}',
   'removeAttachment': '移除',
-  'whitelistInactiveHint': '当前接收方式为「关闭」，切换到「白名单」后自动接收才会生效',
 };
 
 const Map<String, String> kStringsZhHant = {
@@ -425,12 +422,10 @@ const Map<String, String> kStringsZhHant = {
   'settingLanguageSubtitle': '切換介面語言與預設隨機暱稱風格',
   'languageSystem': '跟隨系統',
   'settingReceiveMode': '接收方式',
-  'receiveAskLabel': '關閉',
-  'receiveAskDesc': '收到未配對裝置的訊息或檔案時彈窗提醒確認',
-  'receiveWhitelistLabel': '白名單',
-  'receiveWhitelistDesc': '僅白名單裝置自動接收，其他裝置彈窗確認',
-  'receiveAutoLabel': '預設接收',
-  'receiveAutoDesc': '自動接收所有線上裝置發來的訊息與檔案',
+  'receiveWhitelistLabel': '僅白名單',
+  'receiveWhitelistDesc': '白名單裝置自動接收，其他裝置彈窗確認',
+  'receiveAutoLabel': '全部接收',
+  'receiveAutoDesc': '所有線上裝置傳來的訊息與檔案均自動接收',
   'whitelistedDevicesCount': '白名單裝置（{count}）',
   'settingSaveLocation': '檔案儲存位置',
   'androidDownloadsPath': 'Download/ZYSend（系統公開下載資料夾）',
@@ -523,7 +518,6 @@ const Map<String, String> kStringsZhHant = {
   'composerPlaceholderWithFiles': '新增附言，或按 Enter 直接傳送',
   'stagedFilesSummary': '待傳送 {count} 個檔案 · {size}',
   'removeAttachment': '移除',
-  'whitelistInactiveHint': '目前接收方式為「關閉」，切換到「白名單」後自動接收才會生效',
 };
 
 const Map<String, String> kStringsJa = {
@@ -688,11 +682,9 @@ const Map<String, String> kStringsJa = {
   'settingLanguageSubtitle': '表示言語とランダム名の言語を変更',
   'languageSystem': 'システムに従う',
   'settingReceiveMode': '受信モード',
-  'receiveAskLabel': 'オフ',
-  'receiveAskDesc': '未ペアリング端末からの受信時に確認ダイアログを表示',
   'receiveWhitelistLabel': 'ホワイトリスト',
   'receiveWhitelistDesc': 'ホワイトリスト端末のみ自動受信',
-  'receiveAutoLabel': '自動受信',
+  'receiveAutoLabel': 'すべて自動',
   'receiveAutoDesc': 'すべてのオンライン端末から自動受信',
   'whitelistedDevicesCount': 'ホワイトリスト端末（{count}）',
   'settingSaveLocation': '保存先フォルダ',
@@ -786,7 +778,6 @@ const Map<String, String> kStringsJa = {
   'composerPlaceholderWithFiles': 'メッセージを追加、または Enter で送信',
   'stagedFilesSummary': '送信予定 {count} 件 · {size}',
   'removeAttachment': '削除',
-  'whitelistInactiveHint': '受信モードが「オフ」のため、「ホワイトリスト」に切り替えると自動受信が有効になります',
 };
 
 const Map<String, String> kStringsKo = {
@@ -951,11 +942,9 @@ const Map<String, String> kStringsKo = {
   'settingLanguageSubtitle': '표시 언어 및 랜덤 이름 스타일 변경',
   'languageSystem': '시스템 따르기',
   'settingReceiveMode': '수신 방식',
-  'receiveAskLabel': '끄기',
-  'receiveAskDesc': '미등록 기기 수신 시 확인 창 표시',
   'receiveWhitelistLabel': '화이트리스트',
   'receiveWhitelistDesc': '화이트리스트 기기만 자동 수신',
-  'receiveAutoLabel': '자동 수신',
+  'receiveAutoLabel': '모두 자동',
   'receiveAutoDesc': '모든 온라인 기기에서 자동 수신',
   'whitelistedDevicesCount': '화이트리스트 기기 ({count})',
   'settingSaveLocation': '저장 위치',
@@ -1049,5 +1038,4 @@ const Map<String, String> kStringsKo = {
   'composerPlaceholderWithFiles': '메시지를 추가하거나 Enter를 눌러 전송',
   'stagedFilesSummary': '대기 중 {count}개 · {size}',
   'removeAttachment': '제거',
-  'whitelistInactiveHint': '수신 모드가 꺼져 있습니다. 자동 수신하려면 화이트리스트로 전환하세요',
 };

@@ -162,11 +162,9 @@ const Map<String, String> kStringsEn = {
   'settingLanguageSubtitle': 'App language and random nickname style',
   'languageSystem': 'Follow system',
   'settingReceiveMode': 'Receive mode',
-  'receiveAskLabel': 'Off',
-  'receiveAskDesc': 'Prompt before accepting messages or files from unpaired peers',
-  'receiveWhitelistLabel': 'Whitelist',
+  'receiveWhitelistLabel': 'Whitelist only',
   'receiveWhitelistDesc': 'Auto-accept whitelisted peers; prompt for others',
-  'receiveAutoLabel': 'Auto',
+  'receiveAutoLabel': 'Accept all',
   'receiveAutoDesc': 'Auto-accept messages and files from all online peers',
   'whitelistedDevicesCount': 'Whitelisted devices ({count})',
   'settingSaveLocation': 'Save location',
@@ -260,7 +258,6 @@ const Map<String, String> kStringsEn = {
   'composerPlaceholderWithFiles': 'Add a message, or press Enter to send',
   'stagedFilesSummary': '{count} files · {size}',
   'removeAttachment': 'Remove',
-  'whitelistInactiveHint': 'Receive mode is Off; switch to Whitelist for auto-accept to apply',
 };
 
 const Map<String, String> kStringsEs = {
@@ -425,11 +422,9 @@ const Map<String, String> kStringsEs = {
   'settingLanguageSubtitle': 'Idioma de la app y nombres aleatorios',
   'languageSystem': 'Sistema',
   'settingReceiveMode': 'Recepción',
-  'receiveAskLabel': 'No',
-  'receiveAskDesc': 'Preguntar antes de recibir de equipos no emparejados',
   'receiveWhitelistLabel': 'Lista blanca',
   'receiveWhitelistDesc': 'Aceptar solo lista blanca automáticamente',
-  'receiveAutoLabel': 'Auto',
+  'receiveAutoLabel': 'Aceptar todo',
   'receiveAutoDesc': 'Aceptar automáticamente todo en línea',
   'whitelistedDevicesCount': 'Lista blanca ({count})',
   'settingSaveLocation': 'Carpeta de descarga',
@@ -523,7 +518,6 @@ const Map<String, String> kStringsEs = {
   'composerPlaceholderWithFiles': 'Añade un mensaje o pulsa Enter para enviar',
   'stagedFilesSummary': '{count} archivos · {size}',
   'removeAttachment': 'Quitar',
-  'whitelistInactiveHint': 'La recepción está desactivada; cambia a Lista blanca para activar la aceptación automática',
 };
 
 const Map<String, String> kStringsFr = {
@@ -688,11 +682,9 @@ const Map<String, String> kStringsFr = {
   'settingLanguageSubtitle': 'Langue et style des noms aléatoires',
   'languageSystem': 'Système',
   'settingReceiveMode': 'Réception',
-  'receiveAskLabel': 'Désactivé',
-  'receiveAskDesc': 'Demander confirmation pour les appareils inconnus',
   'receiveWhitelistLabel': 'Liste blanche',
   'receiveWhitelistDesc': 'Accepter auto uniquement la liste blanche',
-  'receiveAutoLabel': 'Auto',
+  'receiveAutoLabel': 'Tout accepter',
   'receiveAutoDesc': 'Accepter auto tous les appareils en ligne',
   'whitelistedDevicesCount': 'Liste blanche ({count})',
   'settingSaveLocation': 'Dossier d’enregistrement',
@@ -786,7 +778,6 @@ const Map<String, String> kStringsFr = {
   'composerPlaceholderWithFiles': 'Ajoutez un message ou appuyez sur Entrée pour envoyer',
   'stagedFilesSummary': '{count} fichiers · {size}',
   'removeAttachment': 'Retirer',
-  'whitelistInactiveHint': 'La réception est désactivée ; passez en Liste blanche pour activer l’acceptation automatique',
 };
 
 const Map<String, String> kStringsDe = {
@@ -951,11 +942,9 @@ const Map<String, String> kStringsDe = {
   'settingLanguageSubtitle': 'App-Sprache und zufällige Namen',
   'languageSystem': 'System',
   'settingReceiveMode': 'Empfang',
-  'receiveAskLabel': 'Aus',
-  'receiveAskDesc': 'Vor Empfang von unbekannten Geräten fragen',
-  'receiveWhitelistLabel': 'Whitelist',
+  'receiveWhitelistLabel': 'Nur Whitelist',
   'receiveWhitelistDesc': 'Nur Whitelist automatisch annehmen',
-  'receiveAutoLabel': 'Auto',
+  'receiveAutoLabel': 'Alle annehmen',
   'receiveAutoDesc': 'Alles von Online-Geräten annehmen',
   'whitelistedDevicesCount': 'Whitelist ({count})',
   'settingSaveLocation': 'Speicherort',
@@ -1049,7 +1038,6 @@ const Map<String, String> kStringsDe = {
   'composerPlaceholderWithFiles': 'Nachricht hinzufügen oder mit Enter senden',
   'stagedFilesSummary': '{count} Dateien · {size}',
   'removeAttachment': 'Entfernen',
-  'whitelistInactiveHint': 'Empfangsmodus ist Aus; wechsle zu Whitelist für automatische Annahme',
 };
 
 const Map<String, String> kStringsPt = {
@@ -1214,11 +1202,9 @@ const Map<String, String> kStringsPt = {
   'settingLanguageSubtitle': 'Idioma do app e nomes aleatórios',
   'languageSystem': 'Sistema',
   'settingReceiveMode': 'Recebimento',
-  'receiveAskLabel': 'Desligado',
-  'receiveAskDesc': 'Perguntar antes de aceitar desconhecidos',
   'receiveWhitelistLabel': 'Lista branca',
   'receiveWhitelistDesc': 'Aceitar auto só lista branca',
-  'receiveAutoLabel': 'Auto',
+  'receiveAutoLabel': 'Aceitar tudo',
   'receiveAutoDesc': 'Aceitar auto todos online',
   'whitelistedDevicesCount': 'Lista branca ({count})',
   'settingSaveLocation': 'Pasta de destino',
@@ -1312,7 +1298,6 @@ const Map<String, String> kStringsPt = {
   'composerPlaceholderWithFiles': 'Adicione uma mensagem ou pressione Enter para enviar',
   'stagedFilesSummary': '{count} arquivos · {size}',
   'removeAttachment': 'Remover',
-  'whitelistInactiveHint': 'O modo de recepção está Desativado; mude para Lista branca para ativar',
 };
 
 const Map<String, String> kStringsRu = {
@@ -1477,11 +1462,9 @@ const Map<String, String> kStringsRu = {
   'settingLanguageSubtitle': 'Язык интерфейса и случайных имён',
   'languageSystem': 'Системный',
   'settingReceiveMode': 'Приём',
-  'receiveAskLabel': 'Выкл',
-  'receiveAskDesc': 'Спрашивать для новых устройств',
   'receiveWhitelistLabel': 'Белый список',
   'receiveWhitelistDesc': 'Автоприём только из списка',
-  'receiveAutoLabel': 'Авто',
+  'receiveAutoLabel': 'Принимать всё',
   'receiveAutoDesc': 'Принимать всё автоматически',
   'whitelistedDevicesCount': 'Белый список ({count})',
   'settingSaveLocation': 'Папка сохранения',
@@ -1575,5 +1558,4 @@ const Map<String, String> kStringsRu = {
   'composerPlaceholderWithFiles': 'Добавьте сообщение или нажмите Enter для отправки',
   'stagedFilesSummary': 'Файлов: {count} · {size}',
   'removeAttachment': 'Убрать',
-  'whitelistInactiveHint': 'Режим приёма выключен; выберите «Белый список», чтобы автоприём работал',
 };

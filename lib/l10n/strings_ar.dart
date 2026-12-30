@@ -162,11 +162,9 @@ const Map<String, String> kStringsAr = {
   'settingLanguageSubtitle': 'لغة الواجهة وأسماء الأجهزة العشوائية',
   'languageSystem': 'حسب النظام',
   'settingReceiveMode': 'وضع الاستقبال',
-  'receiveAskLabel': 'إيقاف',
-  'receiveAskDesc': 'طلب التأكيد من الأجهزة غير المقترنة',
   'receiveWhitelistLabel': 'القائمة البيضاء',
   'receiveWhitelistDesc': 'قبول تلقائي للقائمة البيضاء فقط',
-  'receiveAutoLabel': 'تلقائي',
+  'receiveAutoLabel': 'قبول الكل',
   'receiveAutoDesc': 'قبول تلقائي من جميع الأجهزة المتصلة',
   'whitelistedDevicesCount': 'القائمة البيضاء ({count})',
   'settingSaveLocation': 'مجلد الحفظ',
@@ -260,5 +258,4 @@ const Map<String, String> kStringsAr = {
   'composerPlaceholderWithFiles': 'أضف رسالة أو اضغط Enter للإرسال',
   'stagedFilesSummary': '{count} ملفات جاهزة · {size}',
   'removeAttachment': 'إزالة',
-  'whitelistInactiveHint': 'وضع الاستلام معطّل؛ بدّله إلى القائمة البيضاء لتفعيل القبول التلقائي',
 };

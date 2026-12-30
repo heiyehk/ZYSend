@@ -15,13 +15,11 @@ extension DiscoverySourceL10n on DiscoverySource {
 
 extension ReceiveModeL10n on ReceiveMode {
   String localizedLabel(AppLocalizations l10n) => switch (this) {
-        ReceiveMode.ask => l10n.receiveAskLabel,
         ReceiveMode.whitelist => l10n.receiveWhitelistLabel,
         ReceiveMode.autoAccept => l10n.receiveAutoLabel,
       };
 
   String localizedDescription(AppLocalizations l10n) => switch (this) {
-        ReceiveMode.ask => l10n.receiveAskDesc,
         ReceiveMode.whitelist => l10n.receiveWhitelistDesc,
         ReceiveMode.autoAccept => l10n.receiveAutoDesc,
       };

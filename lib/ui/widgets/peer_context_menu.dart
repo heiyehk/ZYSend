@@ -16,7 +16,7 @@ List<PopupMenuEntry<String>> buildPeerMenuItems(
   final l10n = context.l10n;
   final theme = Theme.of(context);
   final colors = context.zyColors;
-  final isWhitelisted = controller.isPeerWhitelistAutoAcceptActive(peer.id);
+  final isWhitelisted = controller.isPeerWhitelisted(peer.id);
 
   return [
     PopupMenuItem<String>(

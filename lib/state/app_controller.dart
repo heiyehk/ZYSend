@@ -111,7 +111,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  static const String appVersion = '0.0.3';
+  static const String appVersion = '0.0.4';
 
   final PlatformBridge platformBridge;
   final UpdateService updateService;
@@ -189,9 +189,6 @@ class AppController extends ChangeNotifier {
 
   bool isPeerWhitelisted(String peerId) =>
       _settings.whitelistedPeerIds.contains(peerId);
-
-  bool isPeerWhitelistAutoAcceptActive(String peerId) =>
-      isPeerWhitelisted(peerId) && _settings.receiveMode != ReceiveMode.ask;
 
   Locale? get resolvedLocale =>
       AppLocalizations.localeFromCode(_settings.localeCode);
@@ -767,7 +764,7 @@ class AppController extends ChangeNotifier {
         peerPort: peer?.port ?? _boundPort,
         certFingerprint: peer?.certFingerprint ?? '',
         message: message,
-        isPeerWhitelisted: isPeerWhitelistAutoAcceptActive(message.peerId),
+        isPeerWhitelisted: isPeerWhitelisted(message.peerId),
       ),
     );
     notifyListeners();
@@ -784,8 +781,7 @@ class AppController extends ChangeNotifier {
     final whitelisted = isPeerWhitelisted(peerId);
 
     if (message.isFileLike && message.status == MessageStatus.pendingAccept) {
-      final shouldAutoAccept = mode == ReceiveMode.autoAccept ||
-          (mode == ReceiveMode.whitelist && whitelisted);
+      final shouldAutoAccept = mode == ReceiveMode.autoAccept || whitelisted;
       if (shouldAutoAccept) {
         _appendMessage(message);
         unawaited(acceptFile(message));
@@ -797,7 +793,7 @@ class AppController extends ChangeNotifier {
 
     if (message.type == MessageType.text) {
       final trusted = mode == ReceiveMode.autoAccept ||
-          (mode == ReceiveMode.whitelist && whitelisted) ||
+          whitelisted ||
           _sessionApprovedPeerIds.contains(peerId);
       if (trusted) {
         _appendMessage(message);
@@ -880,21 +876,16 @@ class AppController extends ChangeNotifier {
     final names = Map<String, String>.from(_settings.whitelistedPeerNames);
     final peerAlias = (aliasHint ?? _peers[peerId]?.displayName ?? '').trim();
     String removedName = peerAlias;
-    var nextMode = _settings.receiveMode;
     if (whitelisted) {
       if (!ids.contains(peerId)) ids.add(peerId);
       if (peerAlias.isNotEmpty) names[peerId] = peerAlias;
       _sessionApprovedPeerIds.add(peerId);
-      if (nextMode == ReceiveMode.ask) {
-        nextMode = ReceiveMode.whitelist;
-      }
     } else {
       ids.remove(peerId);
       removedName = names.remove(peerId) ?? peerAlias;
     }
     await updateSettings(
       _settings.copyWith(
-        receiveMode: nextMode,
         whitelistedPeerIds: ids,
         whitelistedPeerNames: names,
       ),
@@ -911,10 +902,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> toggleWhitelistPeer(String peerId) async {
-    await setPeerWhitelisted(
-      peerId,
-      !isPeerWhitelistAutoAcceptActive(peerId),
-    );
+    await setPeerWhitelisted(peerId, !isPeerWhitelisted(peerId));
   }
 
   Future<void> approveIncomingRequest(
@@ -1725,6 +1713,7 @@ class AppController extends ChangeNotifier {
     final saveDirChanged = next.saveDirectory != _settings.saveDirectory;
     final aliasChanged = next.alias != _settings.alias;
     _settings = next;
+    notifyListeners();
     await _storage.saveSettings(next);
 
     if (saveDirChanged) {

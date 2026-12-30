@@ -214,7 +214,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('settings shows 3-mode receive policy and switches cleanly',
+  testWidgets('settings shows 2-mode receive policy and switches cleanly',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -238,9 +238,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('接收方式'), findsOneWidget);
-    expect(find.text('关闭'), findsOneWidget);
-    expect(find.text('白名单'), findsOneWidget);
-    expect(find.text('默认接收'), findsOneWidget);
+    expect(find.text('关闭'), findsNothing);
+    expect(find.text('仅白名单'), findsOneWidget);
+    expect(find.text('全部接收'), findsOneWidget);
     expect(find.text('跨网段扫描'), findsOneWidget);
     // Language, Cross-subnet scan, and Advanced rows all display trailing chevrons.
     expect(find.byIcon(Icons.chevron_right_rounded), findsNWidgets(3));
@@ -270,15 +270,17 @@ void main() {
     expect(themeSegPos.dx > themeLabelPos.dx + 120, isTrue);
     expect((themeSegPos.dy - themeLabelPos.dy).abs() < 32, isTrue);
 
-    await tester.tap(find.text('白名单'));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
-    await tester.pumpAndSettle();
     expect(controller.settings.receiveMode, ReceiveMode.whitelist);
 
-    await tester.tap(find.text('默认接收'));
+    await tester.tap(find.text('全部接收'));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
     await tester.pumpAndSettle();
     expect(controller.settings.receiveMode, ReceiveMode.autoAccept);
+
+    await tester.tap(find.text('仅白名单'));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+    await tester.pumpAndSettle();
+    expect(controller.settings.receiveMode, ReceiveMode.whitelist);
 
     await tester.tap(find.text('高级设置'));
     await tester.pumpAndSettle();
@@ -841,7 +843,7 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
 
-    expect(find.text('ZYSend v0.0.3'), findsOneWidget);
+    expect(find.text('ZYSend v0.0.4'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('github.com/heiyehk/ZYSend'), findsOneWidget);
     expect(find.text('Copyright © 2026 heiyehk'), findsOneWidget);
