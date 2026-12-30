@@ -1,0 +1,60 @@
+ZYSend Non-Commercial Attribution and Notification License
+Version 1.0
+
+Copyright (c) 2026 heiyehk <heiyehk@foxmail.com>
+Repository: https://github.com/heiyehk/ZYSend
+
+This license governs use, copying, modification, and redistribution of the
+ZYSend software and associated documentation files (the "Software").
+
+1. Non-Commercial Use Only
+   Permission is granted to any person obtaining a copy of the Software to use,
+   copy, modify, and redistribute the Software solely for non-commercial
+   purposes, including personal study, research, and non-profit internal use.
+
+   Commercial use is strictly prohibited without prior written authorization
+   from the author (heiyehk). Prohibited commercial uses include, without
+   limitation, selling or licensing the Software, charging fees for access or
+   hosting, offering the Software as a commercial SaaS/hosted product,
+   bundling it with paid software or hardware, or monetizing modified versions.
+
+2. Copying, Modification, and Attribution
+   You may copy, modify, and redistribute the Software or derivative works for
+   non-commercial purposes, provided that EVERY copy, fork, release, or
+   derivative work clearly retains:
+     (a) the original copyright notice: "Copyright (c) 2026 heiyehk",
+     (b) the original author's name ("heiyehk"),
+     (c) a link to the original repository: https://github.com/heiyehk/ZYSend,
+     (d) a prominent notice stating whether changes were made, and
+     (e) a complete copy of this license text.
+
+3. Mandatory Email Notification to Author
+   Before or upon distributing copies of the Software, publishing a modified
+   version or public fork, or incorporating any substantial part of the
+   Software into another project, you MUST notify the author by email at:
+
+       heiyehk@foxmail.com
+
+   The notification email must include:
+     - the name and URL/location of your project or distribution,
+     - confirmation that attribution to "heiyehk" and the original repository
+       is preserved, and
+     - a brief summary of any modifications made (if applicable).
+
+4. Commercial Licensing Inquiries
+   To request written permission for commercial use, contact:
+       heiyehk <heiyehk@foxmail.com>
+
+5. No Trademark Rights
+   This license does not grant permission to use the trade names, trademarks,
+   service marks, or product names of the author, except as required for
+   reasonable and customary attribution under Section 2.
+
+6. Disclaimer of Warranty and Limitation of Liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING
+   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+   DEALINGS IN THE SOFTWARE.

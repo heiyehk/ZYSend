@@ -1,0 +1,321 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (without leading v, e.g. 0.0.1)'
+        required: true
+        default: '0.0.1'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Analyze & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test
+
+  build-android:
+    name: Build Android APKs (split ABI)
+    needs: verify
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Configure optional Android signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+            cat <<EOF > android/key.properties
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+            echo "Using release signing keystore."
+          else
+            echo "No Android signing secrets configured; falling back to debug signing."
+          fi
+
+      - name: Build split-per-ABI release APKs
+        run: >
+          flutter build apk --release --split-per-abi
+          --build-name="$VERSION"
+          --build-number="${{ github.run_number }}"
+
+      - name: Rename APKs with version and architecture
+        run: |
+          mkdir -p release-android
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "release-android/ZYSend-${VERSION}-android-arm64-v8a.apk"
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "release-android/ZYSend-${VERSION}-android-armeabi-v7a.apk"
+          cp build/app/outputs/flutter-apk/app-x86_64-release.apk "release-android/ZYSend-${VERSION}-android-x86_64.apk"
+          ls -lh release-android
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zysend-android
+          path: release-android/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x64 (Installer + Portable)
+    needs: verify
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}"
+          } else {
+            $ver = "${{ github.ref_name }}" -replace '^v', ''
+          }
+          "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Windows release binary
+        run: >
+          flutter build windows --release
+          --build-name="$env:VERSION"
+          --build-number="${{ github.run_number }}"
+
+      - name: Package NSIS installer and portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          if (-not $makensis -and (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
+          & $makensis /INPUTCHARSET UTF8 "/DAPP_VERSION=$env:VERSION" installer\zysend.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path 'build\windows\x64\runner\Release\*' -DestinationPath "dist\ZYSend-$env:VERSION-windows-x64-portable.zip" -Force
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zysend-windows
+          path: dist/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux x64 (DEB + TAR.GZ)
+    needs: verify
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Linux release bundle
+        run: >
+          flutter build linux --release
+          --build-name="$VERSION"
+          --build-number="${{ github.run_number }}"
+
+      - name: Package TAR.GZ and DEB
+        run: |
+          mkdir -p release-linux
+          tar -czf "release-linux/ZYSend-${VERSION}-linux-x64.tar.gz" -C build/linux/x64/release/bundle .
+
+          DEB_ROOT="deb-pkg"
+          mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/opt/zysend" "$DEB_ROOT/usr/local/bin" \
+            "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps"
+          cp -r build/linux/x64/release/bundle/* "$DEB_ROOT/opt/zysend/"
+          ln -s /opt/zysend/zysend "$DEB_ROOT/usr/local/bin/zysend"
+          cp assets/images/zysend_logo.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/zysend.png"
+          cat <<EOF > "$DEB_ROOT/usr/share/applications/zysend.desktop"
+          [Desktop Entry]
+          Name=ZYSend
+          Comment=Cross-subnet encrypted LAN file and chat transfer tool
+          Exec=/opt/zysend/zysend %U
+          Icon=zysend
+          Terminal=false
+          Type=Application
+          Categories=Network;Utility;FileTransfer;
+          EOF
+          cat <<EOF > "$DEB_ROOT/DEBIAN/control"
+          Package: zysend
+          Version: ${VERSION}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: heiyehk <heiyehk@foxmail.com>
+          Description: Cross-subnet encrypted LAN file and chat transfer tool.
+          EOF
+          dpkg-deb --build "$DEB_ROOT" "release-linux/ZYSend-${VERSION}-linux-x64.deb"
+          ls -lh release-linux
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zysend-linux
+          path: release-linux/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (DMG)
+    needs: verify
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build macOS release app
+        run: >
+          flutter build macos --release
+          --build-name="$VERSION"
+          --build-number="${{ github.run_number }}"
+
+      - name: Package DMG
+        run: |
+          mkdir -p release-macos dmg-stage
+          cp -R build/macos/Build/Products/Release/zysend.app dmg-stage/ZYSend.app
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create -volname "ZYSend ${VERSION}" -srcfolder dmg-stage -ov -format UDZO "release-macos/ZYSend-${VERSION}-macos.dmg"
+          ls -lh release-macos
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zysend-macos
+          path: release-macos/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-android, build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

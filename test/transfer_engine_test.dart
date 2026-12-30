@@ -1,0 +1,447 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:zysend/core/platform_bridge.dart';
+import 'package:zysend/core/tls_certificate.dart';
+import 'package:zysend/models/chat_message.dart';
+import 'package:zysend/models/device.dart';
+import 'package:zysend/services/transfer_engine.dart';
+
+void main() {
+  test('asymmetric double-NAT duplex chat and push/pull file transfer',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_test_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final srcDir = Directory(p.join(tempRoot.path, 'src'));
+    await srcDir.create(recursive: true);
+
+    final bDiscoveredA = Completer<PeerDevice>();
+    final bReceivedText = Completer<ChatMessage>();
+    final aReceivedText = Completer<ChatMessage>();
+    final aTextAcked = Completer<void>();
+    final bTextAcked = Completer<void>();
+
+    final bFileOffer = Completer<ChatMessage>();
+    final bFileDone = Completer<String>();
+    final aFileOffer = Completer<ChatMessage>();
+    final aFileDone = Completer<String>();
+    final bProfileUpdated = Completer<PeerDevice>();
+    final bReceivedAfterDrop = Completer<ChatMessage>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Laptop-0x');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Phone-1x');
+
+    final engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'peer-a',
+        alias: 'Laptop-0x',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '1.0.0',
+        localIps: const ['192.168.0.10'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onIncomingMessage: (msg) {
+        if (msg.type == MessageType.text && !aReceivedText.isCompleted) {
+          aReceivedText.complete(msg);
+        } else if (msg.isFileLike && !aFileOffer.isCompleted) {
+          aFileOffer.complete(msg);
+        }
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.delivered && !aTextAcked.isCompleted) {
+          aTextAcked.complete();
+        }
+        if (status == MessageStatus.completed &&
+            localPath != null &&
+            !aFileDone.isCompleted) {
+          aFileDone.complete(localPath);
+        }
+      },
+    );
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'peer-b',
+        alias: 'Phone-1x',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '1.0.0',
+        localIps: const ['192.168.1.20'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+      onPeerConnected: (peer, {required isInbound}) {
+        if (isInbound && !bDiscoveredA.isCompleted) {
+          bDiscoveredA.complete(peer);
+        }
+      },
+      onPeerProfileUpdated: (peer) {
+        if (!bProfileUpdated.isCompleted) {
+          bProfileUpdated.complete(peer);
+        }
+      },
+      onIncomingMessage: (msg) {
+        if (msg.type == MessageType.text) {
+          if (!bReceivedText.isCompleted) {
+            bReceivedText.complete(msg);
+          } else if (msg.id == 'msg-a-reconnect' &&
+              !bReceivedAfterDrop.isCompleted) {
+            bReceivedAfterDrop.complete(msg);
+          }
+        } else if (msg.isFileLike && !bFileOffer.isCompleted) {
+          bFileOffer.complete(msg);
+        }
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.delivered && !bTextAcked.isCompleted) {
+          bTextAcked.complete();
+        }
+        if (status == MessageStatus.completed &&
+            localPath != null &&
+            !bFileDone.isCompleted) {
+          bFileDone.complete(localPath);
+        }
+      },
+    );
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+
+      // MITM / wrong fingerprint MUST be rejected before WSS opens.
+      final rejected = await engineA.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: 'F' * 64,
+        sourceHint: DiscoverySource.crossSubnet,
+      );
+      expect(rejected, isNull);
+
+      // Simulate asymmetric connectivity: ONLY A dials B over TLS (WSS).
+      final peerB = await engineA.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+        sourceHint: DiscoverySource.crossSubnet,
+      );
+      expect(peerB, isNotNull);
+      expect(peerB!.id, 'peer-b');
+      expect(peerB.certFingerprint, certB.fingerprint);
+
+      // B discovers A via inbound WS hello.
+      final peerAFromB = await bDiscoveredA.future.timeout(
+        const Duration(seconds: 3),
+      );
+      expect(peerAFromB.id, 'peer-a');
+
+      // A -> B UTF-8 chat text
+      const textFromA = '你好，跨网段对话测试！\n链接：https://example.com/zysend';
+      final msgA = ChatMessage(
+        id: 'msg-a-1',
+        peerId: peerB.id,
+        direction: MessageDirection.outgoing,
+        type: MessageType.text,
+        timestamp: DateTime.now(),
+        status: MessageStatus.sending,
+        text: textFromA,
+      );
+      expect(await engineA.sendText(peerB, msgA), isTrue);
+      final gotB =
+          await bReceivedText.future.timeout(const Duration(seconds: 3));
+      expect(gotB.text, textFromA);
+      await aTextAcked.future.timeout(const Duration(seconds: 3));
+
+      // B -> A reply text over the existing inbound WS
+      const textFromB = '收到！不用下 txt 直接回复 ✅';
+      final msgB = ChatMessage(
+        id: 'msg-b-1',
+        peerId: peerAFromB.id,
+        direction: MessageDirection.outgoing,
+        type: MessageType.text,
+        timestamp: DateTime.now(),
+        status: MessageStatus.sending,
+        text: textFromB,
+      );
+      expect(await engineB.sendText(peerAFromB, msgB), isTrue);
+      final gotA =
+          await aReceivedText.future.timeout(const Duration(seconds: 3));
+      expect(gotA.text, textFromB);
+      await bTextAcked.future.timeout(const Duration(seconds: 3));
+
+      // Binary payload (256 KB)
+      final rng = Random(42);
+      final bytesA = List<int>.generate(256 * 1024, (_) => rng.nextInt(256));
+      final fileA = File(p.join(srcDir.path, 'push_sample.bin'));
+      await fileA.writeAsBytes(bytesA, flush: true);
+
+      // A -> B (receiver has inbound WS -> triggers HTTP POST push mode!)
+      await engineA.sendFile(
+        peerB,
+        PickedLocalFile(
+          path: fileA.path,
+          name: 'push_sample.bin',
+          size: bytesA.length,
+          mimeType: 'application/octet-stream',
+        ),
+      );
+      final offerOnB =
+          await bFileOffer.future.timeout(const Duration(seconds: 3));
+      await engineB.acceptFile(offerOnB);
+      final savedOnBPath =
+          await bFileDone.future.timeout(const Duration(seconds: 5));
+      expect(await File(savedOnBPath).readAsBytes(), equals(bytesA));
+
+      // B -> A (receiver A has outbound WS -> triggers HTTP GET pull mode!)
+      final bytesB = List<int>.generate(256 * 1024, (_) => rng.nextInt(256));
+      final fileB = File(p.join(srcDir.path, 'pull_sample.bin'));
+      await fileB.writeAsBytes(bytesB, flush: true);
+
+      await engineB.sendFile(
+        peerAFromB,
+        PickedLocalFile(
+          path: fileB.path,
+          name: 'pull_sample.bin',
+          size: bytesB.length,
+          mimeType: 'application/octet-stream',
+        ),
+      );
+      final offerOnA =
+          await aFileOffer.future.timeout(const Duration(seconds: 3));
+      await engineA.acceptFile(offerOnA);
+      final savedOnAPath =
+          await aFileDone.future.timeout(const Duration(seconds: 5));
+      expect(await File(savedOnAPath).readAsBytes(), equals(bytesB));
+
+      // Live profile_update syncs renamed nickname across active WSS.
+      engineA.updateLocalInfo(
+        LocalDeviceInfo(
+          id: 'peer-a',
+          alias: '星云快艇',
+          platform: DevicePlatform.windows,
+          port: engineA.boundPort,
+          version: '0.0.1',
+          localIps: const ['192.168.0.10'],
+          certFingerprint: certA.fingerprint,
+          deviceModel: 'Windows PC',
+        ),
+      );
+      engineA.broadcastLocalProfileUpdate();
+      final updatedOnB =
+          await bProfileUpdated.future.timeout(const Duration(seconds: 3));
+      expect(updatedOnB.alias, '星云快艇');
+
+      // Dead socket auto-reconnects and still delivers text.
+      await engineA.debugForceCloseConnection(peerB.id);
+      final retryMsg = ChatMessage(
+        id: 'msg-a-reconnect',
+        peerId: peerB.id,
+        direction: MessageDirection.outgoing,
+        type: MessageType.text,
+        timestamp: DateTime.now(),
+        status: MessageStatus.sending,
+        text: '断线重连测试成功',
+      );
+      expect(await engineA.sendText(peerB, retryMsg), isTrue);
+      final gotReconnect =
+          await bReceivedAfterDrop.future.timeout(const Duration(seconds: 3));
+      expect(gotReconnect.text, '断线重连测试成功');
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test('WSS file streaming fallback transfers files accurately both ways',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_ws_fb_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final srcDir = Directory(p.join(tempRoot.path, 'src'));
+    await srcDir.create(recursive: true);
+
+    final bDiscoveredA = Completer<PeerDevice>();
+    final bFileOffer = Completer<ChatMessage>();
+    final bFileDone = Completer<String>();
+    final aFileOffer = Completer<ChatMessage>();
+    final aFileDone = Completer<String>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'PC');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Phone');
+
+    final engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'ws-a',
+        alias: 'PC',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.1',
+        localIps: const ['192.168.0.10'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onIncomingMessage: (msg) {
+        if (msg.isFileLike && !aFileOffer.isCompleted) {
+          aFileOffer.complete(msg);
+        }
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.completed &&
+            localPath != null &&
+            !aFileDone.isCompleted) {
+          aFileDone.complete(localPath);
+        }
+      },
+    )..debugForceWsFileFallback = true;
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'ws-b',
+        alias: 'Phone',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.1',
+        localIps: const ['192.168.1.20'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+      onPeerConnected: (peer, {required isInbound}) {
+        if (isInbound && !bDiscoveredA.isCompleted) {
+          bDiscoveredA.complete(peer);
+        }
+      },
+      onIncomingMessage: (msg) {
+        if (msg.isFileLike && !bFileOffer.isCompleted) {
+          bFileOffer.complete(msg);
+        }
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.completed &&
+            localPath != null &&
+            !bFileDone.isCompleted) {
+          bFileDone.complete(localPath);
+        }
+      },
+    )..debugForceWsFileFallback = true;
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+
+      final peerB = await engineA.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+      );
+      expect(peerB, isNotNull);
+      final peerAFromB = await bDiscoveredA.future.timeout(
+        const Duration(seconds: 3),
+      );
+
+      final rng = Random(7);
+      final bytesA = List<int>.generate(160 * 1024, (_) => rng.nextInt(256));
+      final fileA = File(p.join(srcDir.path, 'ws_push.bin'));
+      await fileA.writeAsBytes(bytesA, flush: true);
+
+      await engineA.sendFile(
+        peerB!,
+        PickedLocalFile(
+          path: fileA.path,
+          name: 'ws_push.bin',
+          size: bytesA.length,
+          mimeType: 'application/octet-stream',
+        ),
+      );
+      final offerOnB =
+          await bFileOffer.future.timeout(const Duration(seconds: 3));
+      await engineB.acceptFile(offerOnB);
+      final savedOnBPath =
+          await bFileDone.future.timeout(const Duration(seconds: 10));
+      expect(await File(savedOnBPath).readAsBytes(), equals(bytesA));
+
+      final bytesB = List<int>.generate(160 * 1024, (_) => rng.nextInt(256));
+      final fileB = File(p.join(srcDir.path, 'ws_pull.bin'));
+      await fileB.writeAsBytes(bytesB, flush: true);
+
+      await engineB.sendFile(
+        peerAFromB,
+        PickedLocalFile(
+          path: fileB.path,
+          name: 'ws_pull.bin',
+          size: bytesB.length,
+          mimeType: 'application/octet-stream',
+        ),
+      );
+      final offerOnA =
+          await aFileOffer.future.timeout(const Duration(seconds: 3));
+      await engineA.acceptFile(offerOnA);
+      final savedOnAPath =
+          await aFileDone.future.timeout(const Duration(seconds: 10));
+      expect(await File(savedOnAPath).readAsBytes(), equals(bytesB));
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+}

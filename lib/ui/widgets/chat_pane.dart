@@ -1,0 +1,1519 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../core/format_utils.dart';
+import '../../core/tls_certificate.dart';
+import '../../l10n/app_localizations.dart';
+import '../../models/chat_message.dart';
+import '../../models/device.dart';
+import '../../state/app_controller.dart';
+import '../../theme/app_theme.dart';
+import 'peer_context_menu.dart';
+
+class ChatPane extends StatefulWidget {
+  const ChatPane({
+    super.key,
+    required this.controller,
+    required this.peer,
+    this.showBackButton = false,
+  });
+
+  final AppController controller;
+  final PeerDevice peer;
+  final bool showBackButton;
+
+  @override
+  State<ChatPane> createState() => _ChatPaneState();
+}
+
+class _ChatPaneState extends State<ChatPane> {
+  final _inputController = TextEditingController();
+  final _scrollController = ScrollController();
+  late final FocusNode _inputFocusNode;
+  int _lastCount = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _inputFocusNode = FocusNode(
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.keyV &&
+            (Platform.isMacOS
+                ? HardwareKeyboard.instance.isMetaPressed
+                : HardwareKeyboard.instance.isControlPressed) &&
+            !HardwareKeyboard.instance.isAltPressed &&
+            !HardwareKeyboard.instance.isShiftPressed) {
+          if (!widget.peer.certificateMismatch) {
+            unawaited(_handleComposerPaste());
+          }
+          return KeyEventResult.handled;
+        }
+        if (!widget.controller.platformBridge.isDesktop) {
+          return KeyEventResult.ignored;
+        }
+        if (event is KeyDownEvent &&
+            (event.logicalKey == LogicalKeyboardKey.enter ||
+                event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+            !HardwareKeyboard.instance.isShiftPressed &&
+            !HardwareKeyboard.instance.isControlPressed) {
+          final composing = _inputController.value.composing;
+          if (composing.isValid && !composing.isCollapsed) {
+            return KeyEventResult.ignored;
+          }
+          _sendCurrentText();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _inputFocusNode.dispose();
+    _inputController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollController.hasClients) return;
+      if (_scrollController.offset <= 0) return;
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  void _sendCurrentText() {
+    final text = _inputController.text.trim();
+    if (text.isEmpty) return;
+    _inputController.clear();
+    widget.controller.sendText(widget.peer, text);
+    _scrollToBottom();
+  }
+
+  Future<void> _handleComposerPaste() async {
+    final payload = await widget.controller.platformBridge.readRichClipboard();
+    if (!mounted || payload == null || payload.isEmpty) return;
+    if (payload.files.isNotEmpty) {
+      await widget.controller.sendPickedFiles(widget.peer, payload.files);
+      _scrollToBottom();
+      return;
+    }
+    final text = payload.text;
+    if (text == null || text.isEmpty) return;
+    final value = _inputController.value;
+    final len = value.text.length;
+    final sel = value.selection;
+    final start =
+        sel.isValid ? math.min(sel.start, sel.end).clamp(0, len) : len;
+    final end = sel.isValid ? math.max(sel.start, sel.end).clamp(0, len) : len;
+    final nextText = value.text.replaceRange(start, end, text);
+    _inputController.value = value.copyWith(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: start + text.length),
+      composing: TextRange.empty,
+    );
+  }
+
+  Future<void> _showSecurityDialog() async {
+    final l10n = context.l10n;
+    final peer = widget.peer;
+    final fp = peer.certFingerprint;
+    final displayFp =
+        fp.isNotEmpty ? formatFullFingerprint(fp) : l10n.tlsWaitingHandshake;
+    final colors = context.zyColors;
+
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              peer.certificateMismatch
+                  ? Icons.gpp_maybe_rounded
+                  : Icons.verified_user_rounded,
+              color: peer.certificateMismatch
+                  ? Theme.of(context).colorScheme.error
+                  : colors.onlineDot,
+            ),
+            const SizedBox(width: 8),
+            Text(l10n.tlsSecurityTitle),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                l10n.tlsDevicePrefix(peer.displayName, peer.ip, peer.port),
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                peer.certificateMismatch
+                    ? l10n.tlsMismatchWarning
+                    : l10n.tlsProtocolInfo,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: peer.certificateMismatch
+                      ? Theme.of(context).colorScheme.error
+                      : colors.mutedText,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                l10n.tlsPeerFingerprintLabel,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: colors.mutedText,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: colors.mutedSurface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: colors.surfaceBorder),
+                ),
+                child: SelectableText(
+                  displayFp,
+                  style: const TextStyle(fontSize: 12, fontFamily: 'Consolas'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                l10n.tlsCheckHint,
+                style: TextStyle(fontSize: 12, color: colors.mutedText),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (fp.isNotEmpty)
+            TextButton.icon(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: displayFp));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(l10n.fingerprintCopied)),
+                );
+              },
+              icon: const Icon(Icons.copy_rounded, size: 16),
+              label: Text(l10n.copyFingerprint),
+            ),
+          if (peer.certificateMismatch)
+            FilledButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                widget.controller.trustChangedCertificate(peer.id);
+              },
+              child: Text(l10n.trustNewCertificate),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(l10n.close),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final colors = context.zyColors;
+    final theme = Theme.of(context);
+    final messages = widget.controller.messagesFor(widget.peer.id);
+
+    if (messages.length != _lastCount) {
+      _lastCount = messages.length;
+      _scrollToBottom();
+    }
+
+    final statusLabel = widget.peer.isConnected
+        ? (widget.peer.discoverySource == DiscoverySource.crossSubnet
+            ? l10n.statusCrossSubnetConnected
+            : (widget.peer.discoverySource == DiscoverySource.inbound
+                ? l10n.statusInboundConnected
+                : l10n.statusOnlineDirect))
+        : (widget.peer.isOnline
+            ? l10n.statusDiscoveredPending
+            : l10n.statusOffline);
+    final statusDotColor = widget.peer.isConnected
+        ? colors.onlineDot
+        : (widget.peer.isOnline ? Colors.amber.shade700 : colors.offlineDot);
+
+    return Column(
+      children: [
+        // Header
+        Material(
+          color: theme.colorScheme.surface,
+          child: Container(
+            padding: EdgeInsets.fromLTRB(
+              widget.showBackButton ? 4 : 16,
+              10,
+              8,
+              10,
+            ),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: colors.surfaceBorder),
+              ),
+            ),
+            child: Row(
+              children: [
+                if (widget.showBackButton)
+                  IconButton(
+                    tooltip: l10n.backToDevices,
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    icon: const Icon(Icons.arrow_back_rounded),
+                  ),
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: colors.mutedSurface,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    widget.peer.platform == DevicePlatform.android ||
+                            widget.peer.platform == DevicePlatform.ios
+                        ? Icons.smartphone_rounded
+                        : Icons.desktop_windows_rounded,
+                    color: widget.peer.isOnline
+                        ? theme.colorScheme.primary
+                        : colors.mutedText,
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.peer.displayName,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Row(
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: statusDotColor,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              [
+                                statusLabel,
+                                if (widget.peer.deviceModel.isNotEmpty)
+                                  widget.peer.deviceModel,
+                                '${widget.peer.ip}:${widget.peer.port}',
+                              ].join(' · '),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.mutedText,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                if (!widget.peer.isConnected)
+                  IconButton(
+                    tooltip: l10n.reconnectDevice,
+                    onPressed: () =>
+                        widget.controller.reconnectPeer(widget.peer.id),
+                    icon: Icon(
+                      Icons.refresh_rounded,
+                      color: theme.colorScheme.primary,
+                      size: 20,
+                    ),
+                  ),
+                IconButton(
+                  tooltip: widget.peer.certificateMismatch
+                      ? l10n.tlsWarningTooltip
+                      : l10n.tlsInfoTooltip,
+                  onPressed: _showSecurityDialog,
+                  icon: Icon(
+                    widget.peer.certificateMismatch
+                        ? Icons.gpp_maybe_rounded
+                        : Icons.lock_rounded,
+                    color: widget.peer.certificateMismatch
+                        ? theme.colorScheme.error
+                        : colors.onlineDot,
+                    size: 19,
+                  ),
+                ),
+                IconButton(
+                  tooltip:
+                      widget.peer.isPinned ? l10n.unpinDevice : l10n.pinDevice,
+                  onPressed: () =>
+                      widget.controller.togglePinPeer(widget.peer.id),
+                  icon: Icon(
+                    widget.peer.isPinned
+                        ? Icons.push_pin_rounded
+                        : Icons.push_pin_outlined,
+                    color: widget.peer.isPinned
+                        ? theme.colorScheme.secondary
+                        : colors.mutedText,
+                    size: 20,
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: l10n.moreActions,
+                  icon: Icon(Icons.more_vert_rounded, color: colors.mutedText),
+                  onSelected: (value) => handlePeerMenuAction(
+                    context,
+                    widget.controller,
+                    widget.peer,
+                    value,
+                    onRemoved: () {
+                      if (widget.showBackButton && context.mounted) {
+                        Navigator.of(context).maybePop();
+                      }
+                    },
+                  ),
+                  itemBuilder: (context) => buildPeerMenuItems(
+                    context,
+                    widget.controller,
+                    widget.peer,
+                    includePin: false,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        // Certificate mismatch warning banner
+        if (widget.peer.certificateMismatch)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            color: colors.crossSubnetBg,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.gpp_maybe_rounded,
+                  color: theme.colorScheme.error,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l10n.tlsMismatchWarning,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.crossSubnetFg,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => widget.controller
+                      .trustChangedCertificate(widget.peer.id),
+                  child: Text(l10n.trustNewCertificate),
+                ),
+              ],
+            ),
+          ),
+        // Messages
+        Expanded(
+          child: messages.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.chat_bubble_outline_rounded,
+                          size: 40,
+                          color: colors.mutedText.withValues(alpha: 0.6),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          l10n.emptyChatTitle,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          l10n.emptyChatSubtitle,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: colors.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  controller: _scrollController,
+                  reverse: true,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  itemCount: messages.length,
+                  itemBuilder: (context, index) {
+                    final msg = messages[messages.length - 1 - index];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: msg.type == MessageType.text
+                          ? _TextBubble(
+                              message: msg,
+                              controller: widget.controller,
+                            )
+                          : _FileTransferCard(
+                              message: msg,
+                              controller: widget.controller,
+                            ),
+                    );
+                  },
+                ),
+        ),
+        // Preparing files banner
+        if (widget.controller.isPreparingFiles)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            color: colors.sameSubnetBg,
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  l10n.preparingFiles,
+                  style: TextStyle(fontSize: 12, color: colors.sameSubnetFg),
+                ),
+              ],
+            ),
+          ),
+        // Composer
+        Material(
+          color: theme.colorScheme.surface,
+          child: SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsetsDirectional.fromSTEB(8, 8, 12, 8),
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: colors.surfaceBorder),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  IconButton(
+                    tooltip: l10n.sendFile,
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    onPressed: widget.peer.certificateMismatch
+                        ? null
+                        : () => widget.controller.pickAndSendFiles(widget.peer),
+                    icon: const Icon(Icons.attach_file_rounded),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: TextField(
+                      controller: _inputController,
+                      focusNode: _inputFocusNode,
+                      enabled: !widget.peer.certificateMismatch,
+                      minLines: 1,
+                      maxLines: 5,
+                      textInputAction: TextInputAction.newline,
+                      contextMenuBuilder: (context, editableTextState) {
+                        final items = List<ContextMenuButtonItem>.from(
+                          editableTextState.contextMenuButtonItems,
+                        );
+                        final pasteIndex = items.indexWhere(
+                          (item) => item.type == ContextMenuButtonType.paste,
+                        );
+                        final customPaste = ContextMenuButtonItem(
+                          type: ContextMenuButtonType.paste,
+                          label: l10n.paste,
+                          onPressed: () {
+                            ContextMenuController.removeAny();
+                            unawaited(_handleComposerPaste());
+                          },
+                        );
+                        if (pasteIndex >= 0) {
+                          items[pasteIndex] = customPaste;
+                        } else {
+                          items.add(customPaste);
+                        }
+                        return AdaptiveTextSelectionToolbar.buttonItems(
+                          anchors: editableTextState.contextMenuAnchors,
+                          buttonItems: items,
+                        );
+                      },
+                      decoration: InputDecoration(
+                        hintText: widget.peer.certificateMismatch
+                            ? l10n.composerPlaceholderMismatch
+                            : l10n.composerPlaceholder,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 11,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: widget.peer.certificateMismatch
+                          ? null
+                          : _sendCurrentText,
+                      child: const Icon(Icons.send_rounded, size: 20),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TextBubble extends StatelessWidget {
+  const _TextBubble({
+    required this.message,
+    required this.controller,
+  });
+
+  final ChatMessage message;
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final colors = context.zyColors;
+    final outgoing = message.isOutgoing;
+    final text = message.text ?? '';
+    final urls = extractUrls(text);
+
+    final bg = outgoing ? colors.outgoingBubble : colors.incomingBubble;
+    final fg = outgoing ? colors.onOutgoingBubble : colors.onIncomingBubble;
+    final subColor = outgoing
+        ? colors.onOutgoingBubble.withValues(alpha: 0.8)
+        : colors.mutedText;
+
+    return Align(
+      alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width >= 760 ? 520 : 300,
+        ),
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onSecondaryTapDown: (details) async {
+            final overlay =
+                Overlay.of(context).context.findRenderObject() as RenderBox?;
+            if (overlay == null) return;
+            final action = await showMenu<String>(
+              context: context,
+              position: RelativeRect.fromRect(
+                Rect.fromLTWH(
+                  details.globalPosition.dx,
+                  details.globalPosition.dy,
+                  0,
+                  0,
+                ),
+                Offset.zero & overlay.size,
+              ),
+              items: [
+                PopupMenuItem<String>(
+                  value: 'copy',
+                  child: Text(l10n.copy),
+                ),
+              ],
+            );
+            if (action == 'copy' && context.mounted) {
+              Clipboard.setData(ClipboardData(text: text));
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(l10n.textCopied),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            }
+          },
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.only(
+                topLeft: const Radius.circular(14),
+                topRight: const Radius.circular(14),
+                bottomLeft: Radius.circular(outgoing ? 14 : 4),
+                bottomRight: Radius.circular(outgoing ? 4 : 14),
+              ),
+              border: outgoing ? null : Border.all(color: colors.surfaceBorder),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(
+                  text,
+                  style: TextStyle(fontSize: 15, color: fg, height: 1.42),
+                ),
+                if (urls.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: urls.take(4).map((url) {
+                      return ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          Icons.open_in_new_rounded,
+                          size: 14,
+                          color: outgoing ? Colors.white : colors.sameSubnetFg,
+                        ),
+                        backgroundColor: outgoing
+                            ? Colors.white.withValues(alpha: 0.18)
+                            : colors.sameSubnetBg,
+                        side: BorderSide.none,
+                        label: Text(
+                          url.length > 36 ? '${url.substring(0, 36)}...' : url,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: outgoing ? Colors.white : colors.sameSubnetFg,
+                          ),
+                        ),
+                        onPressed: () async {
+                          try {
+                            await controller.platformBridge.openUrl(url);
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(l10n.openLinkFailed('$e')),
+                              ),
+                            );
+                          }
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ],
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      formatTimeShort(message.timestamp),
+                      style: TextStyle(fontSize: 11, color: subColor),
+                    ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: text));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(l10n.textCopied),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.copy_rounded, size: 13, color: subColor),
+                            const SizedBox(width: 2),
+                            Text(
+                              l10n.copy,
+                              style: TextStyle(fontSize: 11, color: subColor),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (outgoing) ...[
+                      const SizedBox(width: 6),
+                      if (message.status == MessageStatus.sending)
+                        Icon(Icons.schedule_rounded, size: 13, color: subColor)
+                      else if (message.status == MessageStatus.delivered)
+                        Icon(Icons.done_all_rounded, size: 14, color: subColor)
+                      else if (message.status == MessageStatus.failed)
+                        InkWell(
+                          onTap: () => controller.retryText(message),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.error_outline_rounded,
+                                size: 14,
+                                color: Color(0xFFFDE68A),
+                              ),
+                              const SizedBox(width: 2),
+                              Text(
+                                l10n.retry,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Color(0xFFFDE68A),
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+                if (outgoing &&
+                    message.status == MessageStatus.failed &&
+                    message.errorMessage != null &&
+                    message.errorMessage!.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    message.errorMessage!,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Color(0xFFFDE68A),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FileTransferCard extends StatelessWidget {
+  const _FileTransferCard({
+    required this.message,
+    required this.controller,
+  });
+
+  final ChatMessage message;
+  final AppController controller;
+
+  (IconData, Color, Color) _visualStyleForFile(
+    ZYSendColors colors,
+    FileVisualKind kind,
+  ) {
+    return switch (kind) {
+      FileVisualKind.image => (
+          Icons.image_rounded,
+          colors.crossSubnetBg,
+          colors.crossSubnetFg,
+        ),
+      FileVisualKind.video => (
+          Icons.movie_outlined,
+          colors.crossSubnetBg,
+          colors.crossSubnetFg,
+        ),
+      FileVisualKind.audio => (
+          Icons.audiotrack_rounded,
+          colors.inboundBg,
+          colors.inboundFg,
+        ),
+      FileVisualKind.apk => (
+          Icons.android_rounded,
+          colors.inboundBg,
+          colors.inboundFg,
+        ),
+      FileVisualKind.pdf => (
+          Icons.picture_as_pdf_rounded,
+          colors.crossSubnetBg,
+          colors.crossSubnetFg,
+        ),
+      FileVisualKind.archive => (
+          Icons.folder_zip_outlined,
+          colors.manualBg,
+          colors.manualFg,
+        ),
+      FileVisualKind.code => (
+          Icons.code_rounded,
+          colors.manualBg,
+          colors.manualFg,
+        ),
+      FileVisualKind.installer => (
+          Icons.install_desktop_rounded,
+          colors.sameSubnetBg,
+          colors.sameSubnetFg,
+        ),
+      FileVisualKind.document => (
+          Icons.description_outlined,
+          colors.sameSubnetBg,
+          colors.sameSubnetFg,
+        ),
+      FileVisualKind.generic => (
+          Icons.insert_drive_file_rounded,
+          colors.sameSubnetBg,
+          colors.sameSubnetFg,
+        ),
+    };
+  }
+
+  Future<void> _copyImage(BuildContext context) async {
+    final l10n = context.l10n;
+    final ok = await controller.platformBridge.copyImageToClipboard(
+      localPath: message.localPath,
+      contentUri: message.contentUri,
+      mimeType: message.mimeType,
+    );
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(ok ? l10n.imageCopied : l10n.imageCopyFailed),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _copyFile(BuildContext context, String path) async {
+    final l10n = context.l10n;
+    final ok = await controller.platformBridge.copyFileToClipboard(path);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(ok ? l10n.fileCopied : l10n.fileCopyFailed),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _openFile(BuildContext context) async {
+    final l10n = context.l10n;
+    try {
+      final opened = await controller.platformBridge.openFile(
+        localPath: message.localPath,
+        contentUri: message.contentUri,
+        mimeType: message.mimeType,
+      );
+      if (!opened && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(l10n.apkPermissionHint),
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.openFileFailed('$e'))),
+      );
+    }
+  }
+
+  Future<void> _shareFile(BuildContext context) async {
+    final l10n = context.l10n;
+    try {
+      await controller.platformBridge.shareFile(
+        localPath: message.localPath,
+        contentUri: message.contentUri,
+        mimeType: message.mimeType,
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.shareFailedToast('$e'))),
+      );
+    }
+  }
+
+  Future<void> _showFileContextMenu(
+    BuildContext context, {
+    required Offset globalPosition,
+    required bool isImage,
+    required bool hasLocalFile,
+    required bool hasContentUri,
+    required bool canPreviewImage,
+    required bool canOpenFile,
+    required String openLabel,
+  }) async {
+    final l10n = context.l10n;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final localPath = message.localPath;
+    final fileName = message.fileName ?? '';
+    final isDesktop = controller.platformBridge.isDesktop;
+    final isAndroid = controller.platformBridge.isAndroid;
+
+    final items = <PopupMenuEntry<String>>[
+      if (isImage && (hasLocalFile || hasContentUri))
+        PopupMenuItem<String>(
+          value: 'copy_image',
+          child: Text(l10n.copyImage),
+        ),
+      if (canPreviewImage)
+        PopupMenuItem<String>(
+          value: 'preview',
+          child: Text(l10n.preview),
+        ),
+      if (canOpenFile)
+        PopupMenuItem<String>(
+          value: 'open',
+          child: Text(openLabel),
+        ),
+      if (isDesktop && hasLocalFile)
+        PopupMenuItem<String>(
+          value: 'copy_file',
+          child: Text(l10n.copyFile),
+        ),
+      if (isDesktop && hasLocalFile)
+        PopupMenuItem<String>(
+          value: 'reveal',
+          child: Text(l10n.folder),
+        ),
+      if (isAndroid && (hasLocalFile || hasContentUri))
+        PopupMenuItem<String>(
+          value: 'share',
+          child: Text(l10n.share),
+        ),
+      if (fileName.isNotEmpty)
+        PopupMenuItem<String>(
+          value: 'copy_name',
+          child: Text(l10n.copyFileName),
+        ),
+      if (isDesktop && hasLocalFile)
+        PopupMenuItem<String>(
+          value: 'copy_path',
+          child: Text(l10n.copyFilePath),
+        ),
+    ];
+
+    if (items.isEmpty) return;
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
+        Offset.zero & overlay.size,
+      ),
+      items: items,
+    );
+    if (action == null || !context.mounted) return;
+    switch (action) {
+      case 'copy_image':
+        await _copyImage(context);
+        break;
+      case 'preview':
+        if (localPath != null && localPath.isNotEmpty) {
+          _showImagePreview(
+            context,
+            localPath,
+            canOpenFile: canOpenFile,
+            openLabel: openLabel,
+          );
+        }
+        break;
+      case 'open':
+        await _openFile(context);
+        break;
+      case 'copy_file':
+        if (localPath != null && localPath.isNotEmpty) {
+          await _copyFile(context, localPath);
+        }
+        break;
+      case 'reveal':
+        if (localPath != null && localPath.isNotEmpty) {
+          await controller.platformBridge.revealInFolder(localPath);
+        }
+        break;
+      case 'share':
+        await _shareFile(context);
+        break;
+      case 'copy_name':
+        Clipboard.setData(ClipboardData(text: fileName));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(l10n.fileNameCopied),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        break;
+      case 'copy_path':
+        if (localPath != null && localPath.isNotEmpty) {
+          Clipboard.setData(ClipboardData(text: localPath));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(l10n.filePathCopied),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+        break;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final colors = context.zyColors;
+    final theme = Theme.of(context);
+    final outgoing = message.isOutgoing;
+    final isImage = message.type == MessageType.image;
+    final localPath = message.localPath;
+    final hasLocalFile =
+        localPath != null && localPath.isNotEmpty && File(localPath).existsSync();
+    final hasContentUri = message.contentUri?.isNotEmpty ?? false;
+    final canPreviewImage = isImage &&
+        hasLocalFile &&
+        (outgoing || message.status == MessageStatus.completed);
+
+    final statusText = switch (message.status) {
+      MessageStatus.pendingAccept =>
+        outgoing ? l10n.statusPendingAcceptOut : l10n.statusPendingAcceptIn,
+      MessageStatus.transferring =>
+        l10n.statusTransferring((message.progress * 100).round()),
+      MessageStatus.completed => outgoing ? l10n.statusSent : l10n.statusSaved,
+      MessageStatus.rejected => l10n.statusRejected,
+      MessageStatus.cancelled => l10n.statusCancelled,
+      MessageStatus.failed => message.errorMessage ?? l10n.statusFailed,
+      _ => '',
+    };
+
+    final speedText = message.status == MessageStatus.transferring
+        ? formatSpeed(message.speedBytesPerSec)
+        : '';
+    final canOpenFile = message.status == MessageStatus.completed &&
+        (hasLocalFile || hasContentUri);
+    final canRevealFolder = controller.platformBridge.isDesktop && hasLocalFile;
+    final openLabel = controller.platformBridge.isAndroid &&
+            ((message.fileName ?? '').toLowerCase().endsWith('.apk') ||
+                message.mimeType == 'application/vnd.android.package-archive')
+        ? l10n.install
+        : l10n.open;
+
+    final fileKind = classifyFileKind(message.fileName, message.mimeType);
+    final (fileIcon, fileBg, fileFg) = _visualStyleForFile(colors, fileKind);
+
+    void openContextMenu(Offset pos) {
+      unawaited(
+        _showFileContextMenu(
+          context,
+          globalPosition: pos,
+          isImage: isImage,
+          hasLocalFile: hasLocalFile,
+          hasContentUri: hasContentUri,
+          canPreviewImage: canPreviewImage,
+          canOpenFile: canOpenFile,
+          openLabel: openLabel,
+        ),
+      );
+    }
+
+    return Align(
+      alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width >= 760 ? 376 : 320,
+        ),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapDown: (details) =>
+              openContextMenu(details.globalPosition),
+          onLongPressStart: (details) {
+            HapticFeedback.mediumImpact();
+            openContextMenu(details.globalPosition);
+          },
+          child: Container(
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: colors.surfaceBorder),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (canPreviewImage)
+                  GestureDetector(
+                    onTap: () => _showImagePreview(
+                      context,
+                      localPath,
+                      canOpenFile: canOpenFile,
+                      openLabel: openLabel,
+                    ),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 210),
+                      child: Image.file(
+                        File(localPath),
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: fileBg,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Icon(
+                              fileIcon,
+                              color: fileFg,
+                              size: 22,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  message.fileName ?? l10n.unknownFile,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  [
+                                    formatBytes(message.fileSize ?? 0),
+                                    statusText,
+                                    if (speedText.isNotEmpty) speedText,
+                                  ].where((e) => e.isNotEmpty).join(' · '),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color:
+                                        message.status == MessageStatus.failed
+                                            ? theme.colorScheme.error
+                                            : colors.mutedText,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (canOpenFile) ...[
+                            const SizedBox(width: 10),
+                            IntrinsicWidth(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  _FileActionPill(
+                                    icon: Icons.open_in_new_rounded,
+                                    label: openLabel,
+                                    backgroundColor: theme.colorScheme.primary
+                                        .withValues(alpha: 0.11),
+                                    foregroundColor: theme.colorScheme.primary,
+                                    fontWeight: FontWeight.w600,
+                                    onTap: () => _openFile(context),
+                                  ),
+                                  if (canRevealFolder) ...[
+                                    const SizedBox(height: 5),
+                                    _FileActionPill(
+                                      icon: Icons.folder_open_rounded,
+                                      label: l10n.folder,
+                                      backgroundColor: colors.mutedSurface,
+                                      foregroundColor:
+                                          theme.colorScheme.onSurface,
+                                      iconColor: colors.mutedText,
+                                      borderColor: colors.surfaceBorder,
+                                      fontWeight: FontWeight.w500,
+                                      onTap: () => controller.platformBridge
+                                          .revealInFolder(localPath),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (message.status == MessageStatus.transferring) ...[
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: message.fileSize != null &&
+                                    message.fileSize! > 0
+                                ? message.progress
+                                : null,
+                            minHeight: 5,
+                          ),
+                        ),
+                      ],
+                      if (!outgoing &&
+                          message.status == MessageStatus.pendingAccept) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(0, 40),
+                                ),
+                                onPressed: () => controller.acceptFile(message),
+                                child: Text(l10n.accept),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(0, 40),
+                                  side: BorderSide(color: colors.surfaceBorder),
+                                ),
+                                onPressed: () => controller.rejectFile(message),
+                                child: Text(l10n.reject),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ] else if (message.status ==
+                          MessageStatus.transferring) ...[
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: () => controller.cancelTransfer(message),
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            label: Text(l10n.cancel),
+                          ),
+                        ),
+                      ],
+                      if (!outgoing &&
+                          message.status == MessageStatus.completed &&
+                          message.displayPath != null &&
+                          message.displayPath!.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          l10n.pathPrefix(message.displayPath!),
+                          style:
+                              TextStyle(fontSize: 11, color: colors.mutedText),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showImagePreview(
+    BuildContext context,
+    String path, {
+    required bool canOpenFile,
+    required String openLabel,
+  }) {
+    final l10n = context.l10n;
+    showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => Dialog(
+        insetPadding: const EdgeInsets.all(16),
+        backgroundColor: Colors.black,
+        child: GestureDetector(
+          onSecondaryTapDown: (details) async {
+            final overlay =
+                Overlay.of(dialogCtx).context.findRenderObject() as RenderBox?;
+            if (overlay == null) return;
+            final action = await showMenu<String>(
+              context: dialogCtx,
+              position: RelativeRect.fromRect(
+                Rect.fromLTWH(
+                  details.globalPosition.dx,
+                  details.globalPosition.dy,
+                  0,
+                  0,
+                ),
+                Offset.zero & overlay.size,
+              ),
+              items: [
+                PopupMenuItem<String>(
+                  value: 'copy_image',
+                  child: Text(l10n.copyImage),
+                ),
+                if (controller.platformBridge.isDesktop)
+                  PopupMenuItem<String>(
+                    value: 'reveal',
+                    child: Text(l10n.folder),
+                  ),
+              ],
+            );
+            if (!dialogCtx.mounted) return;
+            if (action == 'copy_image') {
+              await _copyImage(dialogCtx);
+            } else if (action == 'reveal') {
+              await controller.platformBridge.revealInFolder(path);
+            }
+          },
+          child: Stack(
+            children: [
+              InteractiveViewer(
+                child: Center(
+                  child: Image.file(File(path), fit: BoxFit.contain),
+                ),
+              ),
+              Positioned(
+                top: 8,
+                right: 8,
+                child: Wrap(
+                  spacing: 6,
+                  children: [
+                    IconButton.filledTonal(
+                      tooltip: l10n.copyImage,
+                      onPressed: () => _copyImage(dialogCtx),
+                      icon: const Icon(Icons.copy_rounded, size: 18),
+                    ),
+                    if (canOpenFile)
+                      IconButton.filledTonal(
+                        tooltip: openLabel,
+                        onPressed: () => _openFile(dialogCtx),
+                        icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                      ),
+                    if (controller.platformBridge.isDesktop)
+                      IconButton.filledTonal(
+                        tooltip: l10n.folder,
+                        onPressed: () =>
+                            controller.platformBridge.revealInFolder(path),
+                        icon: const Icon(Icons.folder_open_rounded, size: 18),
+                      )
+                    else if (controller.platformBridge.isAndroid)
+                      IconButton.filledTonal(
+                        tooltip: l10n.share,
+                        onPressed: () => _shareFile(dialogCtx),
+                        icon: const Icon(Icons.share_rounded, size: 18),
+                      ),
+                    IconButton.filledTonal(
+                      tooltip: l10n.close,
+                      onPressed: () => Navigator.of(dialogCtx).pop(),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FileActionPill extends StatelessWidget {
+  const _FileActionPill({
+    required this.icon,
+    required this.label,
+    required this.backgroundColor,
+    required this.foregroundColor,
+    required this.fontWeight,
+    required this.onTap,
+    this.iconColor,
+    this.borderColor,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color backgroundColor;
+  final Color foregroundColor;
+  final Color? iconColor;
+  final Color? borderColor;
+  final FontWeight fontWeight;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: backgroundColor,
+      borderRadius: BorderRadius.circular(7),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(7),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: borderColor != null
+              ? BoxDecoration(
+                  borderRadius: BorderRadius.circular(7),
+                  border: Border.all(color: borderColor!),
+                )
+              : null,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13, color: iconColor ?? foregroundColor),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: fontWeight,
+                  color: foregroundColor,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
