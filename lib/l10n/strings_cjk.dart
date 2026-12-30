@@ -255,6 +255,12 @@ const Map<String, String> kStringsZh = {
   'recallFailedOffline': '撤回失败：对方离线或无法连接',
   'sourceFileMissing': '源文件不存在或已被移动',
   'disconnectedRetryHint': '连接已断开，可点击重新发送',
+  'attachFiles': '添加文件',
+  'send': '发送',
+  'composerPlaceholderWithFiles': '添加附言，或按 Enter 直接发送',
+  'stagedFilesSummary': '待发送 {count} 个文件 · {size}',
+  'removeAttachment': '移除',
+  'whitelistInactiveHint': '当前接收方式为「关闭」，切换到「白名单」后自动接收才会生效',
 };
 
 const Map<String, String> kStringsZhHant = {
@@ -512,6 +518,12 @@ const Map<String, String> kStringsZhHant = {
   'recallFailedOffline': '收回失敗：對方離線或無法連線',
   'sourceFileMissing': '來源檔案不存在或已被移動',
   'disconnectedRetryHint': '連線已中斷，可點擊重新傳送',
+  'attachFiles': '新增檔案',
+  'send': '傳送',
+  'composerPlaceholderWithFiles': '新增附言，或按 Enter 直接傳送',
+  'stagedFilesSummary': '待傳送 {count} 個檔案 · {size}',
+  'removeAttachment': '移除',
+  'whitelistInactiveHint': '目前接收方式為「關閉」，切換到「白名單」後自動接收才會生效',
 };
 
 const Map<String, String> kStringsJa = {
@@ -769,6 +781,12 @@ const Map<String, String> kStringsJa = {
   'recallFailedOffline': '取り消しに失敗しました：相手がオフラインです',
   'sourceFileMissing': '元のファイルが見つかりません',
   'disconnectedRetryHint': '接続が切断されました。再送信できます',
+  'attachFiles': 'ファイルを追加',
+  'send': '送信',
+  'composerPlaceholderWithFiles': 'メッセージを追加、または Enter で送信',
+  'stagedFilesSummary': '送信予定 {count} 件 · {size}',
+  'removeAttachment': '削除',
+  'whitelistInactiveHint': '受信モードが「オフ」のため、「ホワイトリスト」に切り替えると自動受信が有効になります',
 };
 
 const Map<String, String> kStringsKo = {
@@ -1026,4 +1044,10 @@ const Map<String, String> kStringsKo = {
   'recallFailedOffline': '회수 실패: 상대방이 오프라인입니다',
   'sourceFileMissing': '원본 파일을 찾을 수 없습니다',
   'disconnectedRetryHint': '연결이 끊어졌습니다. 다시 보내기를 눌러주세요',
+  'attachFiles': '파일 추가',
+  'send': '보내기',
+  'composerPlaceholderWithFiles': '메시지를 추가하거나 Enter를 눌러 전송',
+  'stagedFilesSummary': '대기 중 {count}개 · {size}',
+  'removeAttachment': '제거',
+  'whitelistInactiveHint': '수신 모드가 꺼져 있습니다. 자동 수신하려면 화이트리스트로 전환하세요',
 };

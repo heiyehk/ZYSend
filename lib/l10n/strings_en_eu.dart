@@ -255,6 +255,12 @@ const Map<String, String> kStringsEn = {
   'recallFailedOffline': 'Recall failed: peer is offline',
   'sourceFileMissing': 'Source file not found or moved',
   'disconnectedRetryHint': 'Disconnected; tap to resend',
+  'attachFiles': 'Attach files',
+  'send': 'Send',
+  'composerPlaceholderWithFiles': 'Add a message, or press Enter to send',
+  'stagedFilesSummary': '{count} files · {size}',
+  'removeAttachment': 'Remove',
+  'whitelistInactiveHint': 'Receive mode is Off; switch to Whitelist for auto-accept to apply',
 };
 
 const Map<String, String> kStringsEs = {
@@ -512,6 +518,12 @@ const Map<String, String> kStringsEs = {
   'recallFailedOffline': 'Error al retirar: contacto desconectado',
   'sourceFileMissing': 'No se encuentra el archivo original',
   'disconnectedRetryHint': 'Desconectado; pulsa para reenviar',
+  'attachFiles': 'Adjuntar archivos',
+  'send': 'Enviar',
+  'composerPlaceholderWithFiles': 'Añade un mensaje o pulsa Enter para enviar',
+  'stagedFilesSummary': '{count} archivos · {size}',
+  'removeAttachment': 'Quitar',
+  'whitelistInactiveHint': 'La recepción está desactivada; cambia a Lista blanca para activar la aceptación automática',
 };
 
 const Map<String, String> kStringsFr = {
@@ -769,6 +781,12 @@ const Map<String, String> kStringsFr = {
   'recallFailedOffline': 'Échec du retrait : pair hors ligne',
   'sourceFileMissing': 'Fichier source introuvable ou déplacé',
   'disconnectedRetryHint': 'Déconnecté ; appuyez pour renvoyer',
+  'attachFiles': 'Ajouter des fichiers',
+  'send': 'Envoyer',
+  'composerPlaceholderWithFiles': 'Ajoutez un message ou appuyez sur Entrée pour envoyer',
+  'stagedFilesSummary': '{count} fichiers · {size}',
+  'removeAttachment': 'Retirer',
+  'whitelistInactiveHint': 'La réception est désactivée ; passez en Liste blanche pour activer l’acceptation automatique',
 };
 
 const Map<String, String> kStringsDe = {
@@ -1026,6 +1044,12 @@ const Map<String, String> kStringsDe = {
   'recallFailedOffline': 'Widerruf fehlgeschlagen: Gerät offline',
   'sourceFileMissing': 'Quelldatei nicht gefunden oder verschoben',
   'disconnectedRetryHint': 'Verbindung getrennt; tippen zum erneuten Senden',
+  'attachFiles': 'Dateien anhängen',
+  'send': 'Senden',
+  'composerPlaceholderWithFiles': 'Nachricht hinzufügen oder mit Enter senden',
+  'stagedFilesSummary': '{count} Dateien · {size}',
+  'removeAttachment': 'Entfernen',
+  'whitelistInactiveHint': 'Empfangsmodus ist Aus; wechsle zu Whitelist für automatische Annahme',
 };
 
 const Map<String, String> kStringsPt = {
@@ -1283,6 +1307,12 @@ const Map<String, String> kStringsPt = {
   'recallFailedOffline': 'Falha ao recolher: contato offline',
   'sourceFileMissing': 'Arquivo original não encontrado ou movido',
   'disconnectedRetryHint': 'Desconectado; toque para reenviar',
+  'attachFiles': 'Anexar arquivos',
+  'send': 'Enviar',
+  'composerPlaceholderWithFiles': 'Adicione uma mensagem ou pressione Enter para enviar',
+  'stagedFilesSummary': '{count} arquivos · {size}',
+  'removeAttachment': 'Remover',
+  'whitelistInactiveHint': 'O modo de recepção está Desativado; mude para Lista branca para ativar',
 };
 
 const Map<String, String> kStringsRu = {
@@ -1540,4 +1570,10 @@ const Map<String, String> kStringsRu = {
   'recallFailedOffline': 'Ошибка отзыва: устройство не в сети',
   'sourceFileMissing': 'Исходный файл не найден или перемещён',
   'disconnectedRetryHint': 'Соединение потеряно; нажмите для повтора',
+  'attachFiles': 'Прикрепить файлы',
+  'send': 'Отправить',
+  'composerPlaceholderWithFiles': 'Добавьте сообщение или нажмите Enter для отправки',
+  'stagedFilesSummary': 'Файлов: {count} · {size}',
+  'removeAttachment': 'Убрать',
+  'whitelistInactiveHint': 'Режим приёма выключен; выберите «Белый список», чтобы автоприём работал',
 };

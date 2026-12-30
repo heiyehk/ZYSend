@@ -379,7 +379,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (!mounted) return;
     if (isDesktop) {
       if (hasPendingShare) {
-        await widget.controller.sendPendingShareToPeer(peer);
+        widget.controller.stagePendingShareToPeer(peer);
       }
     } else {
       _activeMobileChatPeerId = peer.id;
@@ -393,7 +393,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           ),
         );
         if (hasPendingShare) {
-          await widget.controller.sendPendingShareToPeer(peer);
+          widget.controller.stagePendingShareToPeer(peer);
         }
         await route;
       } finally {

@@ -114,6 +114,8 @@ class _IncomingTransfer {
   Future<void> wsQueue = Future<void>.value();
   bool cancelled = false;
   bool completed = false;
+  bool started = false;
+  Timer? pushStartTimer;
 }
 
 /// Duplex HTTPS/WSS server and client engine.
@@ -134,6 +136,7 @@ class TransferEngine {
     this.onIncomingMessage,
     this.onMessageUpdated,
     this.onMessageRecalled,
+    this.onIncomingOfferCancelled,
   });
 
   final Uuid _uuid = const Uuid();
@@ -147,6 +150,7 @@ class TransferEngine {
   void Function(PeerDevice peer)? onPeerProfileUpdated;
   void Function(ChatMessage message)? onIncomingMessage;
   void Function(String peerId, String messageId)? onMessageRecalled;
+  void Function(String peerId, String messageId)? onIncomingOfferCancelled;
   void Function(
     String peerId,
     String messageId, {
@@ -242,6 +246,8 @@ class TransferEngine {
     for (final incoming in staleIncoming) {
       _incomingTransfers.remove(incoming.transferId);
       incoming.cancelled = true;
+      incoming.pushStartTimer?.cancel();
+      incoming.pushStartTimer = null;
       incoming.activeDownloadClient?.close(force: true);
       incoming.wsQueue = incoming.wsQueue.then((_) async {
         final sink = incoming.wsSink;
@@ -253,13 +259,17 @@ class TransferEngine {
         }
         await _deleteIfExists(incoming.partFile);
       });
-      onMessageUpdated?.call(
-        incoming.peerId,
-        incoming.messageId,
-        status: MessageStatus.failed,
-        speedBytesPerSec: 0,
-        errorMessage: '连接已断开，请对方重新发送',
-      );
+      if (!incoming.started && incoming.wsReceivedBytes == 0) {
+        onIncomingOfferCancelled?.call(incoming.peerId, incoming.messageId);
+      } else {
+        onMessageUpdated?.call(
+          incoming.peerId,
+          incoming.messageId,
+          status: MessageStatus.failed,
+          speedBytesPerSec: 0,
+          errorMessage: '连接已断开，请对方重新发送',
+        );
+      }
     }
   }
 
@@ -268,6 +278,8 @@ class TransferEngine {
     final incoming = _incomingTransfers.remove(transferId);
     if (incoming == null) return;
     incoming.cancelled = true;
+    incoming.pushStartTimer?.cancel();
+    incoming.pushStartTimer = null;
     incoming.activeDownloadClient?.close(force: true);
     incoming.wsQueue = incoming.wsQueue.then((_) async {
       final sink = incoming.wsSink;
@@ -466,6 +478,16 @@ class TransferEngine {
     _pendingWsChunkAcks.clear();
 
     for (final offer in _outgoingOffers.values) {
+      if (!offer.completed && !offer.cancelled) {
+        try {
+          _connections[offer.peerId]?.sendJson({
+            'type': 'file_cancel',
+            'transferId': offer.transferId,
+            'messageId': offer.messageId,
+            'reason': 'offer_expired',
+          });
+        } catch (_) {}
+      }
       offer.cancelled = true;
       offer.activeUploadClient?.close(force: true);
     }
@@ -473,6 +495,8 @@ class TransferEngine {
 
     for (final transfer in _incomingTransfers.values) {
       transfer.cancelled = true;
+      transfer.pushStartTimer?.cancel();
+      transfer.pushStartTimer = null;
       transfer.activeDownloadClient?.close(force: true);
       final sink = transfer.wsSink;
       transfer.wsSink = null;
@@ -777,6 +801,10 @@ class TransferEngine {
       await request.response.close();
       return;
     }
+
+    incoming.started = true;
+    incoming.pushStartTimer?.cancel();
+    incoming.pushStartTimer = null;
 
     await _saveDirectory.create(recursive: true);
     final finalTarget = await uniqueFilePath(_saveDirectory, incoming.fileName);
@@ -1314,10 +1342,19 @@ class TransferEngine {
 
       case 'file_accept':
         final transferId = data['transferId'] as String?;
+        final msgId = data['messageId'] as String?;
         final mode = (data['mode'] as String?) ?? 'pull';
         if (transferId == null) return;
         final offer = _outgoingOffers[transferId];
-        if (offer == null || offer.cancelled) return;
+        if (offer == null || offer.cancelled) {
+          conn.sendJson({
+            'type': 'file_cancel',
+            'transferId': transferId,
+            'messageId': msgId ?? '',
+            'reason': 'offer_expired',
+          });
+          return;
+        }
         offer.acceptedOrTerminal = true;
         if (mode == 'push') {
           final pushToken = (data['pushToken'] as String?) ?? '';
@@ -1340,6 +1377,9 @@ class TransferEngine {
         if (transferId == null) return;
         final incoming = _incomingTransfers[transferId];
         if (incoming == null || incoming.cancelled) return;
+        incoming.started = true;
+        incoming.pushStartTimer?.cancel();
+        incoming.pushStartTimer = null;
         incoming.wsFallbackTried = true;
         incoming.wsQueue = incoming.wsQueue.then((_) async {
           if (incoming.cancelled || incoming.completed) return;
@@ -1489,6 +1529,8 @@ class TransferEngine {
           final incoming = _incomingTransfers.remove(transferId);
           if (incoming != null) {
             incoming.cancelled = true;
+            incoming.pushStartTimer?.cancel();
+            incoming.pushStartTimer = null;
             incoming.wsQueue = incoming.wsQueue.then((_) async {
               final sink = incoming.wsSink;
               incoming.wsSink = null;
@@ -1543,6 +1585,7 @@ class TransferEngine {
       case 'file_cancel':
         final transferId = data['transferId'] as String?;
         final msgId = data['messageId'] as String?;
+        final reason = data['reason'] as String?;
         if (transferId != null) {
           final offer = _outgoingOffers.remove(transferId);
           if (offer != null) {
@@ -1562,6 +1605,8 @@ class TransferEngine {
           final incoming = _incomingTransfers.remove(transferId);
           if (incoming != null) {
             incoming.cancelled = true;
+            incoming.pushStartTimer?.cancel();
+            incoming.pushStartTimer = null;
             incoming.activeDownloadClient?.close(force: true);
             incoming.wsQueue = incoming.wsQueue.then((_) async {
               final sink = incoming.wsSink;
@@ -1573,22 +1618,35 @@ class TransferEngine {
               }
               await _deleteIfExists(incoming.partFile);
             });
-            onMessageUpdated?.call(
-              incoming.peerId,
-              incoming.messageId,
-              status: MessageStatus.cancelled,
-              speedBytesPerSec: 0,
-            );
+            final unstarted = reason == 'offer_expired' ||
+                (!incoming.started && incoming.wsReceivedBytes == 0);
+            if (unstarted) {
+              onIncomingOfferCancelled?.call(
+                incoming.peerId,
+                incoming.messageId,
+              );
+            } else {
+              onMessageUpdated?.call(
+                incoming.peerId,
+                incoming.messageId,
+                status: MessageStatus.cancelled,
+                speedBytesPerSec: 0,
+              );
+            }
             return;
           }
         }
-        if (msgId != null) {
-          onMessageUpdated?.call(
-            conn.peerId,
-            msgId,
-            status: MessageStatus.cancelled,
-            speedBytesPerSec: 0,
-          );
+        if (msgId != null && msgId.isNotEmpty) {
+          if (reason == 'offer_expired') {
+            onIncomingOfferCancelled?.call(conn.peerId, msgId);
+          } else {
+            onMessageUpdated?.call(
+              conn.peerId,
+              msgId,
+              status: MessageStatus.cancelled,
+              speedBytesPerSec: 0,
+            );
+          }
         }
         return;
 
@@ -1883,12 +1941,7 @@ class TransferEngine {
 
     final conn = _connections[message.peerId];
     if (conn == null || conn.socket.readyState != WebSocket.open) {
-      onMessageUpdated?.call(
-        message.peerId,
-        message.id,
-        status: MessageStatus.failed,
-        errorMessage: '连接已断开，请对方重新发送',
-      );
+      onIncomingOfferCancelled?.call(message.peerId, message.id);
       return;
     }
 
@@ -1926,6 +1979,20 @@ class TransferEngine {
       // Ask sender to push via HTTP POST to our reachable HTTP server!
       final pushToken = _uuid.v4();
       incoming.pushToken = pushToken;
+      incoming.pushStartTimer = Timer(const Duration(seconds: 6), () {
+        if (incoming.started || incoming.cancelled || incoming.completed) {
+          return;
+        }
+        _incomingTransfers.remove(transferId);
+        incoming.cancelled = true;
+        onIncomingOfferCancelled?.call(incoming.peerId, incoming.messageId);
+        unawaited(_checkSocketAlive(conn).then((alive) {
+          if (!alive) {
+            return _dropConnection(conn.peerId, notify: true);
+          }
+          return null;
+        }));
+      });
       conn.sendJson({
         'type': 'file_accept',
         'transferId': transferId,
@@ -1971,9 +2038,18 @@ class TransferEngine {
       );
       final req = await client.getUrl(uri);
       final resp = await req.close();
+      if (resp.statusCode == HttpStatus.forbidden) {
+        await resp.drain<void>();
+        await _deleteIfExists(partFile);
+        _incomingTransfers.remove(incoming.transferId);
+        incoming.cancelled = true;
+        onIncomingOfferCancelled?.call(incoming.peerId, incoming.messageId);
+        return;
+      }
       if (resp.statusCode != HttpStatus.ok) {
         throw HttpException('HTTP ${resp.statusCode}');
       }
+      incoming.started = true;
 
       sink = partFile.openWrite();
       await for (final chunk in resp) {
@@ -2338,6 +2414,8 @@ class TransferEngine {
     String errorMessage,
   ) async {
     incoming.cancelled = true;
+    incoming.pushStartTimer?.cancel();
+    incoming.pushStartTimer = null;
     final sink = incoming.wsSink;
     incoming.wsSink = null;
     if (sink != null) {
@@ -2368,7 +2446,9 @@ class TransferEngine {
   void rejectFile(ChatMessage message) {
     final transferId = message.transferId;
     if (transferId != null) {
-      _incomingTransfers.remove(transferId);
+      final incoming = _incomingTransfers.remove(transferId);
+      incoming?.pushStartTimer?.cancel();
+      incoming?.pushStartTimer = null;
     }
     _connections[message.peerId]?.sendJson({
       'type': 'file_reject',
@@ -2397,6 +2477,8 @@ class TransferEngine {
       final incoming = _incomingTransfers.remove(transferId);
       if (incoming != null) {
         incoming.cancelled = true;
+        incoming.pushStartTimer?.cancel();
+        incoming.pushStartTimer = null;
         incoming.activeDownloadClient?.close(force: true);
         incoming.wsQueue = incoming.wsQueue.then((_) async {
           final sink = incoming.wsSink;

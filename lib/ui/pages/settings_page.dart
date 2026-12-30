@@ -481,6 +481,17 @@ class _SettingsPageState extends State<SettingsPage> {
                                         color: colors.mutedText,
                                       ),
                                     ),
+                                    if (controller.settings.receiveMode ==
+                                        ReceiveMode.ask) ...[
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        l10n.whitelistInactiveHint,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: colors.mutedText,
+                                        ),
+                                      ),
+                                    ],
                                     const SizedBox(height: 6),
                                     Wrap(
                                       spacing: 8,

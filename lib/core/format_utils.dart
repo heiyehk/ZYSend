@@ -26,6 +26,22 @@ String formatTimeShort(DateTime time) {
   return '$h:$m';
 }
 
+String formatMessageTime(DateTime time, {DateTime? now}) {
+  final ref = now ?? DateTime.now();
+  final hhmm = formatTimeShort(time);
+  if (time.year == ref.year &&
+      time.month == ref.month &&
+      time.day == ref.day) {
+    return hhmm;
+  }
+  final mm = time.month.toString().padLeft(2, '0');
+  final dd = time.day.toString().padLeft(2, '0');
+  if (time.year == ref.year) {
+    return '$mm-$dd $hhmm';
+  }
+  return '${time.year}-$mm-$dd $hhmm';
+}
+
 const _imageExtensions = <String>{
   '.jpg',
   '.jpeg',

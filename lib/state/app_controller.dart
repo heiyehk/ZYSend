@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
+import '../core/format_utils.dart';
 import '../core/platform_bridge.dart';
 import '../core/subnet_utils.dart';
 import '../core/tls_certificate.dart';
@@ -110,7 +111,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  static const String appVersion = '0.0.2';
+  static const String appVersion = '0.0.3';
 
   final PlatformBridge platformBridge;
   final UpdateService updateService;
@@ -146,6 +147,9 @@ class AppController extends ChangeNotifier {
   String _saveDirectoryPath = '';
   final Map<String, PeerDevice> _peers = {};
   final Map<String, List<ChatMessage>> _conversations = {};
+  final Map<String, List<PickedLocalFile>> _stagedFiles = {};
+  final Map<String, String> _draftTexts = {};
+  final Map<String, int> _draftRevisions = {};
   final Set<String> _loadedConversations = {};
   final Set<String> _sessionApprovedPeerIds = {};
   final List<IncomingRequest> _pendingIncomingRequests = [];
@@ -185,6 +189,9 @@ class AppController extends ChangeNotifier {
 
   bool isPeerWhitelisted(String peerId) =>
       _settings.whitelistedPeerIds.contains(peerId);
+
+  bool isPeerWhitelistAutoAcceptActive(String peerId) =>
+      isPeerWhitelisted(peerId) && _settings.receiveMode != ReceiveMode.ask;
 
   Locale? get resolvedLocale =>
       AppLocalizations.localeFromCode(_settings.localeCode);
@@ -236,6 +243,68 @@ class AppController extends ChangeNotifier {
 
   List<ChatMessage> messagesFor(String peerId) {
     return List.unmodifiable(_conversations[peerId] ?? const <ChatMessage>[]);
+  }
+
+  List<PickedLocalFile> stagedFilesFor(String peerId) {
+    return List.unmodifiable(
+      _stagedFiles[peerId] ?? const <PickedLocalFile>[],
+    );
+  }
+
+  String draftTextFor(String peerId) => _draftTexts[peerId] ?? '';
+
+  int draftRevisionFor(String peerId) => _draftRevisions[peerId] ?? 0;
+
+  void setDraftText(String peerId, String text) {
+    if (text.isEmpty) {
+      _draftTexts.remove(peerId);
+    } else {
+      _draftTexts[peerId] = text;
+    }
+  }
+
+  void _injectDraftText(String peerId, String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final existing = _draftTexts[peerId] ?? '';
+    _draftTexts[peerId] =
+        existing.trim().isEmpty ? trimmed : '$existing\n$trimmed';
+    _draftRevisions[peerId] = (_draftRevisions[peerId] ?? 0) + 1;
+    notifyListeners();
+  }
+
+  void stageFiles(String peerId, List<PickedLocalFile> files) {
+    if (files.isEmpty) return;
+    final list = _stagedFiles.putIfAbsent(peerId, () => <PickedLocalFile>[]);
+    String keyOf(String path) =>
+        Platform.isWindows ? path.toLowerCase() : path;
+    final existingKeys = list.map((f) => keyOf(f.path)).toSet();
+    var added = false;
+    for (final file in files) {
+      if (existingKeys.add(keyOf(file.path))) {
+        list.add(file);
+        added = true;
+      }
+    }
+    if (added) {
+      notifyListeners();
+    }
+  }
+
+  void removeStagedFile(String peerId, int index) {
+    final list = _stagedFiles[peerId];
+    if (list == null || index < 0 || index >= list.length) return;
+    list.removeAt(index);
+    if (list.isEmpty) {
+      _stagedFiles.remove(peerId);
+    }
+    notifyListeners();
+  }
+
+  void clearStagedFiles(String peerId) {
+    if (_stagedFiles.remove(peerId) != null) {
+      notifyListeners();
+    }
   }
 
   void clearToast() {
@@ -366,6 +435,7 @@ class AppController extends ChangeNotifier {
       onMessageRecalled: (peerId, messageId) {
         unawaited(_handleRemoteMessageRecalled(peerId, messageId));
       },
+      onIncomingOfferCancelled: _handleIncomingOfferCancelled,
     );
     _engine = engine;
 
@@ -393,7 +463,7 @@ class AppController extends ChangeNotifier {
       _emitToast(l10n.droppedFilesUnsupported);
       return;
     }
-    await sendPickedFiles(peer, files);
+    stageFiles(peer.id, files);
   }
 
   bool _verifyOrTrustPeerFingerprint(PeerDevice peer) {
@@ -474,12 +544,71 @@ class AppController extends ChangeNotifier {
 
   void _handlePeerDisconnected(String peerId) {
     final existing = _peers[peerId];
-    if (existing == null) return;
-    _peers[peerId] = existing.copyWith(
-      isConnected: false,
-      isOnline: false,
+    var changed = false;
+    if (existing != null) {
+      _peers[peerId] = existing.copyWith(
+        isConnected: false,
+        isOnline: false,
+      );
+      changed = true;
+    }
+    final beforeReqs = _pendingIncomingRequests.length;
+    _pendingIncomingRequests.removeWhere(
+      (r) => r.peerId == peerId && r.message.isFileLike,
     );
-    notifyListeners();
+    if (_pendingIncomingRequests.length != beforeReqs) {
+      changed = true;
+    }
+    final list = _conversations[peerId];
+    if (list != null) {
+      final beforeMsgs = list.length;
+      list.removeWhere(
+        (m) =>
+            !m.isOutgoing &&
+            m.isFileLike &&
+            m.status == MessageStatus.pendingAccept,
+      );
+      if (list.length != beforeMsgs) {
+        _updatePeerPreviewFromTail(peerId);
+        unawaited(_storage.saveMessages(peerId, list));
+        changed = true;
+      }
+    }
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  void _handleIncomingOfferCancelled(String peerId, String messageId) {
+    final removedReq =
+        _pendingIncomingRequests.any((r) => r.message.id == messageId);
+    if (removedReq) {
+      _pendingIncomingRequests.removeWhere((r) => r.message.id == messageId);
+    }
+    var removedMsg = false;
+    final list = _conversations[peerId];
+    if (list != null) {
+      final idx = list.indexWhere((m) => m.id == messageId);
+      if (idx >= 0 && !list[idx].isOutgoing) {
+        list.removeAt(idx);
+        removedMsg = true;
+        _updatePeerPreviewFromTail(peerId);
+        unawaited(_storage.saveMessages(peerId, list));
+      }
+    }
+    if (removedReq || removedMsg) {
+      notifyListeners();
+    }
+  }
+
+  @visibleForTesting
+  void debugSimulatePeerDisconnected(String peerId) {
+    _handlePeerDisconnected(peerId);
+  }
+
+  @visibleForTesting
+  void debugSimulateIncomingOfferCancelled(String peerId, String messageId) {
+    _handleIncomingOfferCancelled(peerId, messageId);
   }
 
   void _upsertPeer(PeerDevice peer, {bool keepOnlineIfConnected = false}) {
@@ -547,13 +676,64 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _updatePeerPreviewFromTail(String peerId) {
+    final peer = _peers[peerId];
+    final list = _conversations[peerId];
+    if (peer == null) return;
+    if (list == null || list.isEmpty) {
+      _peers[peerId] = peer.copyWith(clearPreview: true, unreadCount: 0);
+      unawaited(_persistKnownPeers());
+      return;
+    }
+    final latest = list.last;
+    _peers[peerId] = peer.copyWith(
+      lastMessagePreview:
+          latest.isRecalled ? l10n.recalledPreview : latest.toPreviewText(),
+      lastMessageTime: latest.timestamp,
+    );
+    unawaited(_persistKnownPeers());
+  }
+
+  bool _moveMessageToEnd(String peerId, String messageId) {
+    final list = _conversations[peerId];
+    if (list == null) return false;
+    final idx = list.indexWhere((m) => m.id == messageId);
+    if (idx < 0 || idx == list.length - 1) return false;
+    final item = list.removeAt(idx);
+    list.add(item);
+    _updatePeerPreviewFromTail(peerId);
+    unawaited(_storage.saveMessages(peerId, list));
+    return true;
+  }
+
+  void _reinsertByTimestamp(String peerId, ChatMessage updated) {
+    final list = _conversations.putIfAbsent(peerId, () => <ChatMessage>[]);
+    list.removeWhere((m) => m.id == updated.id);
+    var insertAt = list.length;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].timestamp.isAfter(updated.timestamp)) {
+        insertAt = i;
+        break;
+      }
+    }
+    list.insert(insertAt, updated);
+    _updatePeerPreviewFromTail(peerId);
+    unawaited(_storage.saveMessages(peerId, list));
+  }
+
   void _appendMessage(ChatMessage message) {
     final list = _conversations.putIfAbsent(
       message.peerId,
       () => <ChatMessage>[],
     );
-    final exists = list.any((m) => m.id == message.id);
-    if (!exists) {
+    final idx = list.indexWhere((m) => m.id == message.id);
+    if (idx < 0) {
+      list.add(message);
+    } else if (!message.isOutgoing &&
+        (list[idx].status == MessageStatus.failed ||
+            list[idx].status == MessageStatus.cancelled ||
+            list[idx].status == MessageStatus.rejected)) {
+      list.removeAt(idx);
       list.add(message);
     }
 
@@ -587,7 +767,7 @@ class AppController extends ChangeNotifier {
         peerPort: peer?.port ?? _boundPort,
         certFingerprint: peer?.certFingerprint ?? '',
         message: message,
-        isPeerWhitelisted: isPeerWhitelisted(message.peerId),
+        isPeerWhitelisted: isPeerWhitelistAutoAcceptActive(message.peerId),
       ),
     );
     notifyListeners();
@@ -604,10 +784,10 @@ class AppController extends ChangeNotifier {
     final whitelisted = isPeerWhitelisted(peerId);
 
     if (message.isFileLike && message.status == MessageStatus.pendingAccept) {
-      _appendMessage(message);
       final shouldAutoAccept = mode == ReceiveMode.autoAccept ||
           (mode == ReceiveMode.whitelist && whitelisted);
       if (shouldAutoAccept) {
+        _appendMessage(message);
         unawaited(acceptFile(message));
       } else {
         _enqueueIncomingRequest(message);
@@ -617,7 +797,7 @@ class AppController extends ChangeNotifier {
 
     if (message.type == MessageType.text) {
       final trusted = mode == ReceiveMode.autoAccept ||
-          whitelisted ||
+          (mode == ReceiveMode.whitelist && whitelisted) ||
           _sessionApprovedPeerIds.contains(peerId);
       if (trusted) {
         _appendMessage(message);
@@ -630,9 +810,64 @@ class AppController extends ChangeNotifier {
     _appendMessage(message);
   }
 
+  Future<void> _autoAcceptPendingForPeer(String peerId) async {
+    final queued = _pendingIncomingRequests
+        .where((r) => r.peerId == peerId)
+        .toList();
+    if (queued.isNotEmpty) {
+      _pendingIncomingRequests.removeWhere((r) => r.peerId == peerId);
+    }
+    final acceptedFileIds = <String>{};
+    for (final item in queued) {
+      if (item.message.type == MessageType.text) {
+        _appendMessage(item.message);
+      } else if (item.message.isFileLike) {
+        acceptedFileIds.add(item.message.id);
+        await acceptFile(item.message);
+      }
+    }
+    final list = _conversations[peerId];
+    if (list != null) {
+      final waitingFiles = list
+          .where((m) =>
+              !m.isOutgoing &&
+              m.isFileLike &&
+              m.status == MessageStatus.pendingAccept &&
+              !acceptedFileIds.contains(m.id))
+          .toList();
+      for (final fileMsg in waitingFiles) {
+        await acceptFile(fileMsg);
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> _autoAcceptMatchingPending() async {
+    final mode = _settings.receiveMode;
+    if (mode == ReceiveMode.autoAccept) {
+      final peerIds = <String>{
+        ..._pendingIncomingRequests.map((r) => r.peerId),
+        ..._conversations.entries
+            .where((e) => e.value.any((m) =>
+                !m.isOutgoing &&
+                m.isFileLike &&
+                m.status == MessageStatus.pendingAccept))
+            .map((e) => e.key),
+      };
+      for (final peerId in peerIds) {
+        await _autoAcceptPendingForPeer(peerId);
+      }
+    } else if (mode == ReceiveMode.whitelist) {
+      for (final peerId in List<String>.from(_settings.whitelistedPeerIds)) {
+        await _autoAcceptPendingForPeer(peerId);
+      }
+    }
+  }
+
   Future<void> setReceiveMode(ReceiveMode mode) async {
     if (_settings.receiveMode == mode) return;
     await updateSettings(_settings.copyWith(receiveMode: mode));
+    await _autoAcceptMatchingPending();
     _log('Receive mode changed: ${mode.name}');
   }
 
@@ -645,20 +880,28 @@ class AppController extends ChangeNotifier {
     final names = Map<String, String>.from(_settings.whitelistedPeerNames);
     final peerAlias = (aliasHint ?? _peers[peerId]?.displayName ?? '').trim();
     String removedName = peerAlias;
+    var nextMode = _settings.receiveMode;
     if (whitelisted) {
       if (!ids.contains(peerId)) ids.add(peerId);
       if (peerAlias.isNotEmpty) names[peerId] = peerAlias;
       _sessionApprovedPeerIds.add(peerId);
+      if (nextMode == ReceiveMode.ask) {
+        nextMode = ReceiveMode.whitelist;
+      }
     } else {
       ids.remove(peerId);
       removedName = names.remove(peerId) ?? peerAlias;
     }
     await updateSettings(
       _settings.copyWith(
+        receiveMode: nextMode,
         whitelistedPeerIds: ids,
         whitelistedPeerNames: names,
       ),
     );
+    if (whitelisted) {
+      await _autoAcceptPendingForPeer(peerId);
+    }
     unawaited(_persistKnownPeers());
     _log(
       whitelisted
@@ -668,7 +911,10 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> toggleWhitelistPeer(String peerId) async {
-    await setPeerWhitelisted(peerId, !isPeerWhitelisted(peerId));
+    await setPeerWhitelisted(
+      peerId,
+      !isPeerWhitelistAutoAcceptActive(peerId),
+    );
   }
 
   Future<void> approveIncomingRequest(
@@ -677,15 +923,18 @@ class AppController extends ChangeNotifier {
   }) async {
     _pendingIncomingRequests.removeWhere((r) => r.id == request.id);
     _sessionApprovedPeerIds.add(request.peerId);
+    if (request.message.type == MessageType.text) {
+      _appendMessage(request.message);
+    } else if (request.message.isFileLike) {
+      await acceptFile(request.message);
+    }
     if (addToWhitelist) {
       await setPeerWhitelisted(
         request.peerId,
         true,
         aliasHint: request.peerAlias,
       );
-    }
-    if (request.message.type == MessageType.text) {
-      _appendMessage(request.message);
+    } else if (request.message.type == MessageType.text) {
       final queuedTexts = _pendingIncomingRequests
           .where((r) =>
               r.peerId == request.peerId && r.message.type == MessageType.text)
@@ -693,21 +942,6 @@ class AppController extends ChangeNotifier {
       for (final item in queuedTexts) {
         _pendingIncomingRequests.removeWhere((r) => r.id == item.id);
         _appendMessage(item.message);
-      }
-    } else if (request.message.isFileLike) {
-      await acceptFile(request.message);
-    }
-    if (addToWhitelist && _settings.receiveMode == ReceiveMode.whitelist) {
-      final queuedFiles = _pendingIncomingRequests
-          .where((r) => r.peerId == request.peerId)
-          .toList();
-      for (final item in queuedFiles) {
-        _pendingIncomingRequests.removeWhere((r) => r.id == item.id);
-        if (item.message.type == MessageType.text) {
-          _appendMessage(item.message);
-        } else if (item.message.isFileLike) {
-          await acceptFile(item.message);
-        }
       }
     }
     notifyListeners();
@@ -750,9 +984,15 @@ class AppController extends ChangeNotifier {
       clearError: clearError,
     );
     list[idx] = next;
+    final movedForAccept = prev.isOutgoing &&
+        prev.status == MessageStatus.pendingAccept &&
+        status == MessageStatus.transferring;
+    if (movedForAccept) {
+      _moveMessageToEnd(peerId, messageId);
+    }
 
     final shouldPersist = status != null && status != MessageStatus.transferring;
-    if (shouldPersist) {
+    if (shouldPersist && !movedForAccept) {
       unawaited(_storage.saveMessages(peerId, list));
     }
     if (status == MessageStatus.cancelled ||
@@ -871,13 +1111,27 @@ class AppController extends ChangeNotifier {
         return;
       }
       if (payload.files.isNotEmpty) {
-        await sendPickedFiles(freshPeer, payload.files);
-      } else if (payload.text != null && payload.text!.trim().isNotEmpty) {
-        await sendText(freshPeer, payload.text!);
+        stageFiles(freshPeer.id, payload.files);
+      }
+      if (payload.text != null && payload.text!.trim().isNotEmpty) {
+        _injectDraftText(freshPeer.id, payload.text!);
       }
       return;
     }
     setPendingShare(payload);
+  }
+
+  void stagePendingShareToPeer(PeerDevice peer) {
+    final payload = _pendingShare;
+    if (payload == null || payload.isEmpty) return;
+    _pendingShare = null;
+    if (payload.files.isNotEmpty) {
+      stageFiles(peer.id, payload.files);
+    }
+    if (payload.text != null && payload.text!.trim().isNotEmpty) {
+      _injectDraftText(peer.id, payload.text!);
+    }
+    notifyListeners();
   }
 
   void clearPendingShare() {
@@ -1088,12 +1342,20 @@ class AppController extends ChangeNotifier {
 
   Future<void> retryText(ChatMessage message) async {
     final peer = _peers[message.peerId];
-    final engine = _engine;
     if (peer == null) return;
     if (peer.certificateMismatch) {
       _emitToast(l10n.certificateChangedSendWarning);
       return;
     }
+    final updated = message.copyWith(
+      timestamp: DateTime.now(),
+      status: MessageStatus.sending,
+      clearError: true,
+    );
+    _reinsertByTimestamp(message.peerId, updated);
+    notifyListeners();
+
+    final engine = _engine;
     if (engine == null) {
       _handleMessageUpdated(
         message.peerId,
@@ -1103,20 +1365,6 @@ class AppController extends ChangeNotifier {
       );
       return;
     }
-    final list = _conversations[message.peerId];
-    var updated = message.copyWith(
-      timestamp: DateTime.now(),
-      status: MessageStatus.sending,
-      clearError: true,
-    );
-    if (list != null) {
-      final idx = list.indexWhere((m) => m.id == message.id);
-      if (idx >= 0) {
-        list[idx] = updated;
-        unawaited(_storage.saveMessages(message.peerId, list));
-      }
-    }
-    notifyListeners();
     await engine.sendText(peer, updated);
   }
 
@@ -1125,16 +1373,6 @@ class AppController extends ChangeNotifier {
     if (peer == null) return;
     if (peer.certificateMismatch) {
       _emitToast(l10n.certificateChangedSendWarning);
-      return;
-    }
-    final engine = _engine;
-    if (engine == null) {
-      _handleMessageUpdated(
-        message.peerId,
-        message.id,
-        status: MessageStatus.failed,
-        errorMessage: l10n.networkNotStarted,
-      );
       return;
     }
     final localPath = message.localPath;
@@ -1166,15 +1404,19 @@ class AppController extends ChangeNotifier {
       speedBytesPerSec: 0,
       clearError: true,
     );
-    final list = _conversations[message.peerId];
-    if (list != null) {
-      final idx = list.indexWhere((m) => m.id == message.id);
-      if (idx >= 0) {
-        list[idx] = updated;
-        unawaited(_storage.saveMessages(message.peerId, list));
-      }
-    }
+    _reinsertByTimestamp(message.peerId, updated);
     notifyListeners();
+
+    final engine = _engine;
+    if (engine == null) {
+      _handleMessageUpdated(
+        message.peerId,
+        message.id,
+        status: MessageStatus.failed,
+        errorMessage: l10n.networkNotStarted,
+      );
+      return;
+    }
     await engine.sendFileMessage(peer, updated, picked);
   }
 
@@ -1265,7 +1507,29 @@ class AppController extends ChangeNotifier {
     unawaited(_storage.saveMessages(peerId, list));
   }
 
-  Future<void> pickAndSendFiles(
+  ChatMessage _createOutgoingFileMessage(
+    PeerDevice peer,
+    PickedLocalFile file,
+  ) {
+    final isImage =
+        file.mimeType.startsWith('image/') || isImageFileName(file.name);
+    return ChatMessage(
+      id: _uuid.v4(),
+      peerId: peer.id,
+      direction: MessageDirection.outgoing,
+      type: isImage ? MessageType.image : MessageType.file,
+      timestamp: DateTime.now(),
+      status: MessageStatus.sending,
+      transferId: _uuid.v4(),
+      fileName: file.name,
+      fileSize: file.size,
+      mimeType: file.mimeType,
+      localPath: file.path,
+      downloadToken: _uuid.v4(),
+    );
+  }
+
+  Future<void> pickAndStageFiles(
     PeerDevice peer, {
     bool imagesOnly = false,
   }) async {
@@ -1274,13 +1538,50 @@ class AppController extends ChangeNotifier {
     try {
       final picked = await platformBridge.pickFiles(imagesOnly: imagesOnly);
       if (picked.isEmpty) return;
-      final freshPeer = _peers[peer.id] ?? peer;
-      await sendPickedFiles(freshPeer, picked);
+      stageFiles(peer.id, picked);
     } catch (e) {
       _emitToast(l10n.pickFileFailedToast('$e'));
     } finally {
       _isPreparingFiles = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> pickAndSendFiles(
+    PeerDevice peer, {
+    bool imagesOnly = false,
+  }) async {
+    await pickAndStageFiles(peer, imagesOnly: imagesOnly);
+  }
+
+  Future<void> sendComposedMessage(
+    PeerDevice peer, {
+    String text = '',
+    List<PickedLocalFile>? files,
+  }) async {
+    final freshPeer = _peers[peer.id] ?? peer;
+    if (freshPeer.certificateMismatch) {
+      _emitToast(l10n.certificateChangedSendWarning);
+      return;
+    }
+    final filesToSend = files != null
+        ? List<PickedLocalFile>.from(files)
+        : List<PickedLocalFile>.from(
+            _stagedFiles[peer.id] ?? const <PickedLocalFile>[],
+          );
+    final trimmed = text.trim();
+    if (filesToSend.isEmpty && trimmed.isEmpty) return;
+
+    _stagedFiles.remove(peer.id);
+    _draftTexts.remove(peer.id);
+    notifyListeners();
+
+    _sessionApprovedPeerIds.add(freshPeer.id);
+    if (filesToSend.isNotEmpty) {
+      await sendPickedFiles(freshPeer, filesToSend);
+    }
+    if (trimmed.isNotEmpty) {
+      await sendText(freshPeer, trimmed);
     }
   }
 
@@ -1294,19 +1595,40 @@ class AppController extends ChangeNotifier {
     }
     _sessionApprovedPeerIds.add(peer.id);
     final engine = _engine;
-    if (engine == null) {
-      _emitToast(l10n.networkNotStarted);
-      return;
-    }
     for (final file in files) {
-      final message = engine.createOutgoingFileMessage(peer, file);
+      final message = engine?.createOutgoingFileMessage(peer, file) ??
+          _createOutgoingFileMessage(peer, file);
       _appendMessage(message);
-      await engine.sendFileMessage(peer, message, file);
+      if (engine == null) {
+        _handleMessageUpdated(
+          peer.id,
+          message.id,
+          status: MessageStatus.failed,
+          errorMessage: l10n.networkNotStarted,
+        );
+      } else {
+        await engine.sendFileMessage(peer, message, file);
+      }
     }
   }
 
   Future<void> acceptFile(ChatMessage message) async {
     final engine = _engine;
+    if (engine != null && !engine.isPeerConnected(message.peerId)) {
+      _handleIncomingOfferCancelled(message.peerId, message.id);
+      return;
+    }
+    final list = _conversations[message.peerId];
+    final idx = list?.indexWhere((m) => m.id == message.id) ?? -1;
+    if (idx >= 0 && list![idx].status != MessageStatus.pendingAccept) {
+      return;
+    }
+    _pendingIncomingRequests.removeWhere((r) => r.message.id == message.id);
+    if (idx < 0) {
+      _appendMessage(message);
+    } else if (_moveMessageToEnd(message.peerId, message.id)) {
+      notifyListeners();
+    }
     if (engine == null) return;
     await engine.acceptFile(message);
   }

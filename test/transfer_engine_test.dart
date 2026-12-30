@@ -593,4 +593,162 @@ void main() {
       }
     }
   });
+
+  test(
+      'stopping sender or accepting expired offer notifies receiver via onIncomingOfferCancelled',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_expired_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final srcDir = Directory(p.join(tempRoot.path, 'src'));
+    await srcDir.create(recursive: true);
+
+    final bOffer = Completer<ChatMessage>();
+    final bCancelledOnStop = Completer<String>();
+    final bCancelledOnExpiredAccept = Completer<String>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'SenderA');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'ReceiverB');
+
+    final engineA1 = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'sender-a',
+        alias: 'SenderA',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.2',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+    );
+    final engineA2 = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'sender-a',
+        alias: 'SenderA',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.2',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+    );
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'receiver-b',
+        alias: 'ReceiverB',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.2',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+      onIncomingMessage: (msg) {
+        if (msg.isFileLike && !bOffer.isCompleted) {
+          bOffer.complete(msg);
+        }
+      },
+      onIncomingOfferCancelled: (peerId, messageId) {
+        if (messageId == 'offer-stop-1' && !bCancelledOnStop.isCompleted) {
+          bCancelledOnStop.complete(messageId);
+        } else if (messageId == 'offer-stale-2' &&
+            !bCancelledOnExpiredAccept.isCompleted) {
+          bCancelledOnExpiredAccept.complete(messageId);
+        }
+      },
+    );
+
+    try {
+      await engineA1.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+
+      final peerB = await engineA1.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+      );
+      expect(peerB, isNotNull);
+
+      final sampleFile = File(p.join(srcDir.path, 'waiting.bin'));
+      await sampleFile.writeAsBytes(List<int>.filled(512, 9), flush: true);
+      final fileMsg = ChatMessage(
+        id: 'offer-stop-1',
+        peerId: peerB!.id,
+        direction: MessageDirection.outgoing,
+        type: MessageType.file,
+        timestamp: DateTime.now(),
+        status: MessageStatus.sending,
+        transferId: 'tr-stop-1',
+        fileName: 'waiting.bin',
+        fileSize: 512,
+        mimeType: 'application/octet-stream',
+        localPath: sampleFile.path,
+        downloadToken: 'tok-stop-1',
+      );
+      expect(
+        await engineA1.sendFileMessage(
+          peerB,
+          fileMsg,
+          PickedLocalFile(
+            path: sampleFile.path,
+            name: 'waiting.bin',
+            size: 512,
+            mimeType: 'application/octet-stream',
+          ),
+        ),
+        isTrue,
+      );
+      await bOffer.future.timeout(const Duration(seconds: 3));
+
+      // Stopping sender A must cancel the pending offer on receiver B.
+      await engineA1.stop();
+      expect(
+        await bCancelledOnStop.future.timeout(const Duration(seconds: 3)),
+        'offer-stop-1',
+      );
+
+      // Restart sender A fresh and have B accept a stale offer ID.
+      await engineA2.start(preferredPort: 0, allowPortFallback: false);
+      final peerB2 = await engineA2.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+      );
+      expect(peerB2, isNotNull);
+
+      await engineB.acceptFile(
+        ChatMessage(
+          id: 'offer-stale-2',
+          peerId: 'sender-a',
+          direction: MessageDirection.incoming,
+          type: MessageType.file,
+          timestamp: DateTime.now(),
+          status: MessageStatus.pendingAccept,
+          transferId: 'tr-stale-2',
+          fileName: 'waiting.bin',
+          fileSize: 512,
+          mimeType: 'application/octet-stream',
+          downloadToken: 'tok-stale-2',
+        ),
+      );
+      expect(
+        await bCancelledOnExpiredAccept.future
+            .timeout(const Duration(seconds: 3)),
+        'offer-stale-2',
+      );
+    } finally {
+      await engineA1.stop();
+      await engineA2.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
 }

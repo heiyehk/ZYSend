@@ -255,4 +255,10 @@ const Map<String, String> kStringsAr = {
   'recallFailedOffline': 'فشل الاسترجاع: الجهاز غير متصل',
   'sourceFileMissing': 'الملف الأصلي غير موجود أو تم نقله',
   'disconnectedRetryHint': 'انقطع الاتصال؛ اضغط لإعادة الإرسال',
+  'attachFiles': 'إرفاق ملفات',
+  'send': 'إرسال',
+  'composerPlaceholderWithFiles': 'أضف رسالة أو اضغط Enter للإرسال',
+  'stagedFilesSummary': '{count} ملفات جاهزة · {size}',
+  'removeAttachment': 'إزالة',
+  'whitelistInactiveHint': 'وضع الاستلام معطّل؛ بدّله إلى القائمة البيضاء لتفعيل القبول التلقائي',
 };

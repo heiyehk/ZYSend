@@ -20,10 +20,12 @@ class _WindowsTestBridge extends PlatformBridge {
 }
 
 class _FakePasteBridge extends PlatformBridge {
-  _FakePasteBridge(this.payload);
+  _FakePasteBridge(this.payload, {this.pickedFiles = const []});
 
   PendingSharePayload? payload;
+  List<PickedLocalFile> pickedFiles;
   int readCount = 0;
+  int pickCount = 0;
   int copyImageCount = 0;
   int copyFileCount = 0;
   String? lastCopiedImagePath;
@@ -31,6 +33,12 @@ class _FakePasteBridge extends PlatformBridge {
 
   @override
   bool get isDesktop => true;
+
+  @override
+  Future<List<PickedLocalFile>> pickFiles({bool imagesOnly = false}) async {
+    pickCount++;
+    return pickedFiles;
+  }
 
   @override
   Future<PendingSharePayload?> readRichClipboard() async {
@@ -833,7 +841,7 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
 
-    expect(find.text('ZYSend v0.0.2'), findsOneWidget);
+    expect(find.text('ZYSend v0.0.3'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('github.com/heiyehk/ZYSend'), findsOneWidget);
     expect(find.text('Copyright © 2026 heiyehk'), findsOneWidget);
@@ -986,6 +994,142 @@ void main() {
 
     expect(find.text('一分钟前刚发的消息'), findsNothing);
     expect(find.text('你撤回了一条消息'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'composer stages multiple files for combined send and renders message times',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final tempDir = Directory.systemTemp.createTempSync('zysend_stage_');
+    final f1 = File('${tempDir.path}${Platform.pathSeparator}report.pdf')
+      ..writeAsBytesSync(List<int>.filled(2048, 1));
+    final f2 = File('${tempDir.path}${Platform.pathSeparator}notes.txt')
+      ..writeAsBytesSync(List<int>.filled(512, 2));
+    addTearDown(() {
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    final fakeBridge = _FakePasteBridge(
+      null,
+      pickedFiles: [
+        PickedLocalFile(
+          path: f1.path,
+          name: 'report.pdf',
+          size: 2048,
+          mimeType: 'application/pdf',
+        ),
+        PickedLocalFile(
+          path: f2.path,
+          name: 'notes.txt',
+          size: 512,
+          mimeType: 'text/plain',
+        ),
+      ],
+    );
+    final peer = PeerDevice(
+      id: 'peer-stage',
+      alias: '组合发送测试',
+      platform: DevicePlatform.android,
+      ip: '192.168.0.110',
+      port: 53318,
+      discoverySource: DiscoverySource.inbound,
+      isOnline: true,
+      isConnected: true,
+      isPinned: false,
+      lastSeen: DateTime(2026, 12, 30, 14, 5),
+    );
+    final controller = AppController.forTesting(
+      settings: const AppSettings(
+        deviceId: 'self-1',
+        alias: 'HEIYEHK',
+        port: 53318,
+        localeCode: 'zh',
+      ),
+      interfaces: const [],
+      peers: [peer],
+      platformBridge: fakeBridge,
+      conversations: {
+        peer.id: [
+          ChatMessage(
+            id: 'existing-file',
+            peerId: peer.id,
+            direction: MessageDirection.incoming,
+            type: MessageType.file,
+            timestamp: DateTime(2026, 12, 30, 14, 5),
+            status: MessageStatus.completed,
+            fileName: 'history.zip',
+            fileSize: 4096,
+            localPath: f1.path,
+            displayPath: f1.path,
+          ),
+          ChatMessage(
+            id: 'existing-text',
+            peerId: peer.id,
+            direction: MessageDirection.incoming,
+            type: MessageType.text,
+            timestamp: DateTime(2026, 12, 30, 14, 6),
+            status: MessageStatus.delivered,
+            text: '旧消息',
+          ),
+        ],
+      },
+    );
+
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Both file card and text bubble display formatted timestamps.
+    expect(find.textContaining('14:05'), findsOneWidget);
+    expect(find.textContaining('14:06'), findsOneWidget);
+
+    // Picking files stages them in composer tray without sending immediately.
+    await tester.tap(find.byTooltip('添加文件'));
+    await tester.pumpAndSettle();
+    expect(fakeBridge.pickCount, 1);
+    expect(controller.messagesFor(peer.id).length, 2);
+    expect(find.textContaining('待发送 2 个文件'), findsOneWidget);
+    expect(find.text('report.pdf'), findsOneWidget);
+    expect(find.text('notes.txt'), findsOneWidget);
+
+    // Removing the first attachment leaves 1 staged file.
+    await tester.tap(find.byTooltip('移除').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('待发送 1 个文件'), findsOneWidget);
+    expect(find.text('report.pdf'), findsNothing);
+    expect(find.text('notes.txt'), findsOneWidget);
+
+    // Sending with text dispatches the remaining file + text together and clears the tray.
+    await tester.enterText(find.byType(TextField), '请查收附件');
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('待发送'), findsNothing);
+    final msgs = controller.messagesFor(peer.id);
+    expect(msgs.length, 4);
+    expect(msgs[2].type, MessageType.file);
+    expect(msgs[2].fileName, 'notes.txt');
+    expect(msgs[3].type, MessageType.text);
+    expect(msgs[3].text, '请查收附件');
+
+    // Staging again and pressing Enter with empty text sends the staged files.
+    await tester.tap(find.byTooltip('添加文件'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('待发送 2 个文件'), findsOneWidget);
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('待发送'), findsNothing);
+    expect(controller.messagesFor(peer.id).length, 6);
     expect(tester.takeException(), isNull);
   });
 }

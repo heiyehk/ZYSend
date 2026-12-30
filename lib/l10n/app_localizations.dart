@@ -431,6 +431,13 @@ class AppLocalizations {
   String get recallFailedOffline => _t('recallFailedOffline');
   String get sourceFileMissing => _t('sourceFileMissing');
   String get disconnectedRetryHint => _t('disconnectedRetryHint');
+  String get attachFiles => _t('attachFiles');
+  String get send => _t('send');
+  String get composerPlaceholderWithFiles => _t('composerPlaceholderWithFiles');
+  String stagedFilesSummary(int count, String size) =>
+      _t('stagedFilesSummary', {'count': '$count', 'size': size});
+  String get removeAttachment => _t('removeAttachment');
+  String get whitelistInactiveHint => _t('whitelistInactiveHint');
 }
 
 class _AppLocalizationsDelegate

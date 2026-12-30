@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/format_utils.dart';
+import '../../core/platform_bridge.dart';
 import '../../core/tls_certificate.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/chat_message.dart';
@@ -35,10 +36,18 @@ class _ChatPaneState extends State<ChatPane> {
   final _scrollController = ScrollController();
   late final FocusNode _inputFocusNode;
   int _lastCount = 0;
+  int _syncedDraftRevision = 0;
+
+  void _syncDraftToController() {
+    widget.controller.setDraftText(widget.peer.id, _inputController.text);
+  }
 
   @override
   void initState() {
     super.initState();
+    _inputController.text = widget.controller.draftTextFor(widget.peer.id);
+    _syncedDraftRevision = widget.controller.draftRevisionFor(widget.peer.id);
+    _inputController.addListener(_syncDraftToController);
     _inputFocusNode = FocusNode(
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent &&
@@ -65,7 +74,7 @@ class _ChatPaneState extends State<ChatPane> {
           if (composing.isValid && !composing.isCollapsed) {
             return KeyEventResult.ignored;
           }
-          _sendCurrentText();
+          _sendComposed();
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
@@ -75,6 +84,7 @@ class _ChatPaneState extends State<ChatPane> {
 
   @override
   void dispose() {
+    _inputController.removeListener(_syncDraftToController);
     _inputFocusNode.dispose();
     _inputController.dispose();
     _scrollController.dispose();
@@ -93,11 +103,14 @@ class _ChatPaneState extends State<ChatPane> {
     });
   }
 
-  void _sendCurrentText() {
+  void _sendComposed() {
     final text = _inputController.text.trim();
-    if (text.isEmpty) return;
+    final staged = widget.controller.stagedFilesFor(widget.peer.id);
+    if (text.isEmpty && staged.isEmpty) return;
     _inputController.clear();
-    widget.controller.sendText(widget.peer, text);
+    unawaited(
+      widget.controller.sendComposedMessage(widget.peer, text: text),
+    );
     _scrollToBottom();
   }
 
@@ -105,9 +118,7 @@ class _ChatPaneState extends State<ChatPane> {
     final payload = await widget.controller.platformBridge.readRichClipboard();
     if (!mounted || payload == null || payload.isEmpty) return;
     if (payload.files.isNotEmpty) {
-      await widget.controller.sendPickedFiles(widget.peer, payload.files);
-      _scrollToBottom();
-      return;
+      widget.controller.stageFiles(widget.peer.id, payload.files);
     }
     final text = payload.text;
     if (text == null || text.isEmpty) return;
@@ -238,6 +249,16 @@ class _ChatPaneState extends State<ChatPane> {
     final colors = context.zyColors;
     final theme = Theme.of(context);
     final messages = widget.controller.messagesFor(widget.peer.id);
+    final stagedFiles = widget.controller.stagedFilesFor(widget.peer.id);
+    final draftRev = widget.controller.draftRevisionFor(widget.peer.id);
+    if (draftRev != _syncedDraftRevision) {
+      _syncedDraftRevision = draftRev;
+      final injected = widget.controller.draftTextFor(widget.peer.id);
+      _inputController.value = TextEditingValue(
+        text: injected,
+        selection: TextSelection.collapsed(offset: injected.length),
+      );
+    }
 
     if (messages.length != _lastCount) {
       _lastCount = messages.length;
@@ -541,79 +562,102 @@ class _ChatPaneState extends State<ChatPane> {
                   top: BorderSide(color: colors.surfaceBorder),
                 ),
               ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  IconButton(
-                    tooltip: l10n.sendFile,
-                    constraints:
-                        const BoxConstraints(minWidth: 44, minHeight: 44),
-                    onPressed: widget.peer.certificateMismatch
-                        ? null
-                        : () => widget.controller.pickAndSendFiles(widget.peer),
-                    icon: const Icon(Icons.attach_file_rounded),
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: TextField(
-                      controller: _inputController,
-                      focusNode: _inputFocusNode,
-                      enabled: !widget.peer.certificateMismatch,
-                      minLines: 1,
-                      maxLines: 5,
-                      textInputAction: TextInputAction.newline,
-                      contextMenuBuilder: (context, editableTextState) {
-                        final items = List<ContextMenuButtonItem>.from(
-                          editableTextState.contextMenuButtonItems,
-                        );
-                        final pasteIndex = items.indexWhere(
-                          (item) => item.type == ContextMenuButtonType.paste,
-                        );
-                        final customPaste = ContextMenuButtonItem(
-                          type: ContextMenuButtonType.paste,
-                          label: l10n.paste,
-                          onPressed: () {
-                            ContextMenuController.removeAny();
-                            unawaited(_handleComposerPaste());
+                  if (stagedFiles.isNotEmpty) ...[
+                    _StagedAttachmentsTray(
+                      files: stagedFiles,
+                      onRemove: (idx) => widget.controller
+                          .removeStagedFile(widget.peer.id, idx),
+                      onClearAll: () =>
+                          widget.controller.clearStagedFiles(widget.peer.id),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      IconButton(
+                        tooltip: l10n.attachFiles,
+                        constraints:
+                            const BoxConstraints(minWidth: 44, minHeight: 44),
+                        onPressed: widget.peer.certificateMismatch
+                            ? null
+                            : () => widget.controller
+                                .pickAndStageFiles(widget.peer),
+                        icon: const Icon(Icons.attach_file_rounded),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: TextField(
+                          controller: _inputController,
+                          focusNode: _inputFocusNode,
+                          enabled: !widget.peer.certificateMismatch,
+                          minLines: 1,
+                          maxLines: 5,
+                          textInputAction: TextInputAction.newline,
+                          contextMenuBuilder: (context, editableTextState) {
+                            final items = List<ContextMenuButtonItem>.from(
+                              editableTextState.contextMenuButtonItems,
+                            );
+                            final pasteIndex = items.indexWhere(
+                              (item) =>
+                                  item.type == ContextMenuButtonType.paste,
+                            );
+                            final customPaste = ContextMenuButtonItem(
+                              type: ContextMenuButtonType.paste,
+                              label: l10n.paste,
+                              onPressed: () {
+                                ContextMenuController.removeAny();
+                                unawaited(_handleComposerPaste());
+                              },
+                            );
+                            if (pasteIndex >= 0) {
+                              items[pasteIndex] = customPaste;
+                            } else {
+                              items.add(customPaste);
+                            }
+                            return AdaptiveTextSelectionToolbar.buttonItems(
+                              anchors: editableTextState.contextMenuAnchors,
+                              buttonItems: items,
+                            );
                           },
-                        );
-                        if (pasteIndex >= 0) {
-                          items[pasteIndex] = customPaste;
-                        } else {
-                          items.add(customPaste);
-                        }
-                        return AdaptiveTextSelectionToolbar.buttonItems(
-                          anchors: editableTextState.contextMenuAnchors,
-                          buttonItems: items,
-                        );
-                      },
-                      decoration: InputDecoration(
-                        hintText: widget.peer.certificateMismatch
-                            ? l10n.composerPlaceholderMismatch
-                            : l10n.composerPlaceholder,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 11,
+                          decoration: InputDecoration(
+                            hintText: widget.peer.certificateMismatch
+                                ? l10n.composerPlaceholderMismatch
+                                : (stagedFiles.isNotEmpty
+                                    ? l10n.composerPlaceholderWithFiles
+                                    : l10n.composerPlaceholder),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 11,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        padding: EdgeInsets.zero,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Tooltip(
+                          message: l10n.send,
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            onPressed: widget.peer.certificateMismatch
+                                ? null
+                                : _sendComposed,
+                            child: const Icon(Icons.send_rounded, size: 20),
+                          ),
                         ),
                       ),
-                      onPressed: widget.peer.certificateMismatch
-                          ? null
-                          : _sendCurrentText,
-                      child: const Icon(Icons.send_rounded, size: 20),
-                    ),
+                    ],
                   ),
                 ],
               ),
@@ -818,8 +862,12 @@ class _TextBubble extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      formatTimeShort(message.timestamp),
-                      style: TextStyle(fontSize: 11, color: subColor),
+                      formatMessageTime(message.timestamp),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: subColor,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                     const SizedBox(width: 6),
                     InkWell(
@@ -934,6 +982,215 @@ class _TextBubble extends StatelessWidget {
   }
 }
 
+(IconData, Color, Color) _fileVisualStyle(
+  ZYSendColors colors,
+  FileVisualKind kind,
+) {
+  return switch (kind) {
+    FileVisualKind.image => (
+        Icons.image_rounded,
+        colors.crossSubnetBg,
+        colors.crossSubnetFg,
+      ),
+    FileVisualKind.video => (
+        Icons.movie_outlined,
+        colors.crossSubnetBg,
+        colors.crossSubnetFg,
+      ),
+    FileVisualKind.audio => (
+        Icons.audiotrack_rounded,
+        colors.inboundBg,
+        colors.inboundFg,
+      ),
+    FileVisualKind.apk => (
+        Icons.android_rounded,
+        colors.inboundBg,
+        colors.inboundFg,
+      ),
+    FileVisualKind.pdf => (
+        Icons.picture_as_pdf_rounded,
+        colors.crossSubnetBg,
+        colors.crossSubnetFg,
+      ),
+    FileVisualKind.archive => (
+        Icons.folder_zip_outlined,
+        colors.manualBg,
+        colors.manualFg,
+      ),
+    FileVisualKind.code => (
+        Icons.code_rounded,
+        colors.manualBg,
+        colors.manualFg,
+      ),
+    FileVisualKind.installer => (
+        Icons.install_desktop_rounded,
+        colors.sameSubnetBg,
+        colors.sameSubnetFg,
+      ),
+    FileVisualKind.document => (
+        Icons.description_outlined,
+        colors.sameSubnetBg,
+        colors.sameSubnetFg,
+      ),
+    FileVisualKind.generic => (
+        Icons.insert_drive_file_rounded,
+        colors.sameSubnetBg,
+        colors.sameSubnetFg,
+      ),
+  };
+}
+
+class _StagedAttachmentsTray extends StatelessWidget {
+  const _StagedAttachmentsTray({
+    required this.files,
+    required this.onRemove,
+    required this.onClearAll,
+  });
+
+  final List<PickedLocalFile> files;
+  final ValueChanged<int> onRemove;
+  final VoidCallback onClearAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final colors = context.zyColors;
+    final totalBytes = files.fold<int>(0, (sum, f) => sum + f.size);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 6, 6, 8),
+      decoration: BoxDecoration(
+        color: colors.mutedSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.surfaceBorder),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l10n.stagedFilesSummary(files.length, formatBytes(totalBytes)),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: colors.mutedText,
+                  ),
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  minimumSize: const Size(0, 26),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: onClearAll,
+                child: Text(l10n.clear, style: const TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 58,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: files.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final file = files[index];
+                final kind = classifyFileKind(file.name, file.mimeType);
+                final (icon, bg, fg) = _fileVisualStyle(colors, kind);
+                final isImg =
+                    file.mimeType.startsWith('image/') ||
+                        isImageFileName(file.name);
+                final imgFile = File(file.path);
+                final showThumb = isImg && imgFile.existsSync();
+
+                return Container(
+                  width: 196,
+                  padding: const EdgeInsetsDirectional.fromSTEB(8, 7, 4, 7),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: colors.surfaceBorder),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 38,
+                        clipBehavior: Clip.antiAlias,
+                        decoration: BoxDecoration(
+                          color: bg,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: showThumb
+                            ? Image.file(
+                                imgFile,
+                                fit: BoxFit.cover,
+                                cacheWidth: 96,
+                                errorBuilder: (_, _, _) =>
+                                    Icon(icon, color: fg, size: 20),
+                              )
+                            : Icon(icon, color: fg, size: 20),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              file.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              formatBytes(file.size),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: colors.mutedText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: l10n.removeAttachment,
+                        padding: EdgeInsets.zero,
+                        constraints:
+                            const BoxConstraints(minWidth: 28, minHeight: 28),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => onRemove(index),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: colors.mutedText,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _FileTransferCard extends StatelessWidget {
   const _FileTransferCard({
     required this.message,
@@ -942,64 +1199,6 @@ class _FileTransferCard extends StatelessWidget {
 
   final ChatMessage message;
   final AppController controller;
-
-  (IconData, Color, Color) _visualStyleForFile(
-    ZYSendColors colors,
-    FileVisualKind kind,
-  ) {
-    return switch (kind) {
-      FileVisualKind.image => (
-          Icons.image_rounded,
-          colors.crossSubnetBg,
-          colors.crossSubnetFg,
-        ),
-      FileVisualKind.video => (
-          Icons.movie_outlined,
-          colors.crossSubnetBg,
-          colors.crossSubnetFg,
-        ),
-      FileVisualKind.audio => (
-          Icons.audiotrack_rounded,
-          colors.inboundBg,
-          colors.inboundFg,
-        ),
-      FileVisualKind.apk => (
-          Icons.android_rounded,
-          colors.inboundBg,
-          colors.inboundFg,
-        ),
-      FileVisualKind.pdf => (
-          Icons.picture_as_pdf_rounded,
-          colors.crossSubnetBg,
-          colors.crossSubnetFg,
-        ),
-      FileVisualKind.archive => (
-          Icons.folder_zip_outlined,
-          colors.manualBg,
-          colors.manualFg,
-        ),
-      FileVisualKind.code => (
-          Icons.code_rounded,
-          colors.manualBg,
-          colors.manualFg,
-        ),
-      FileVisualKind.installer => (
-          Icons.install_desktop_rounded,
-          colors.sameSubnetBg,
-          colors.sameSubnetFg,
-        ),
-      FileVisualKind.document => (
-          Icons.description_outlined,
-          colors.sameSubnetBg,
-          colors.sameSubnetFg,
-        ),
-      FileVisualKind.generic => (
-          Icons.insert_drive_file_rounded,
-          colors.sameSubnetBg,
-          colors.sameSubnetFg,
-        ),
-    };
-  }
 
   Future<void> _copyImage(BuildContext context) async {
     final l10n = context.l10n;
@@ -1261,7 +1460,7 @@ class _FileTransferCard extends StatelessWidget {
         : l10n.open;
 
     final fileKind = classifyFileKind(message.fileName, message.mimeType);
-    final (fileIcon, fileBg, fileFg) = _visualStyleForFile(colors, fileKind);
+    final (fileIcon, fileBg, fileFg) = _fileVisualStyle(colors, fileKind);
 
     void openContextMenu(Offset pos) {
       unawaited(
@@ -1506,19 +1705,53 @@ class _FileTransferCard extends StatelessWidget {
                           ),
                         ),
                       ],
+                      const SizedBox(height: 6),
                       if (!outgoing &&
                           message.status == MessageStatus.completed &&
                           message.displayPath != null &&
-                          message.displayPath!.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          l10n.pathPrefix(message.displayPath!),
-                          style:
-                              TextStyle(fontSize: 11, color: colors.mutedText),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          message.displayPath!.isNotEmpty)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                l10n.pathPrefix(message.displayPath!),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: colors.mutedText,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              formatMessageTime(message.timestamp),
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: colors.mutedText,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        )
+                      else
+                        Align(
+                          alignment: outgoing
+                              ? Alignment.centerRight
+                              : Alignment.centerLeft,
+                          child: Text(
+                            formatMessageTime(message.timestamp),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colors.mutedText,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
                         ),
-                      ],
                     ],
                   ),
                 ),
