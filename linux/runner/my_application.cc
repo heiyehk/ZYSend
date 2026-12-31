@@ -399,7 +399,6 @@ static void setup_linux_tray(MyApplication* self) {
     icon = gtk_status_icon_new_from_icon_name("zysend");
   }
   if (icon == nullptr) {
-    G_GNUC_END_IGNORE_DEPRECATIONS
     return;
   }
   gtk_status_icon_set_tooltip_text(icon, self->tray_tooltip->c_str());
