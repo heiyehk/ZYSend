@@ -17,7 +17,7 @@
   <img src="docs/screenshots/mobile-en.png" width="23.5%" alt="ZYSend Mobile (Dark)" />
 </p>
 
-Inspired by LocalSend, built to work across separate LAN subnets (like `192.168.0.x` and `192.168.1.x`) where multicast is blocked but TCP still reaches. Text messages go through a chat view instead of saving `.txt` files.
+ZYSend is a lightweight LAN file and message transfer tool for Windows, macOS, Linux, and Android. With a small footprint and low memory usage, it connects devices directly over TLS-encrypted LAN links without accounts or cloud servers. Send text, screenshots, and files in a familiar chat-style timeline—complete with cross-subnet discovery and direct connection, offline queueing (automatically sends once the peer is back online), 5-minute message recall, one-click resend, and 11 interface languages.
 
 ## Features
 
