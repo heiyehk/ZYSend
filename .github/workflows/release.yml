@@ -91,11 +91,31 @@ jobs:
             echo "No Android signing secrets configured; falling back to debug signing."
           fi
 
+      - name: Configure Gradle repository fallback
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-fallback.gradle"
+          beforeProject { proj ->
+              proj.buildscript.repositories.mavenCentral()
+              proj.buildscript.repositories.google()
+          }
+          EOF
+
       - name: Build split-per-ABI release APKs
-        run: >
-          flutter build apk --release --split-per-abi
-          --build-name="$VERSION"
-          --build-number="${{ github.run_number }}"
+        run: |
+          for attempt in 1 2 3; do
+            echo "Android APK build attempt ${attempt}/3"
+            if flutter build apk --release --split-per-abi \
+              --build-name="$VERSION" \
+              --build-number="${{ github.run_number }}"; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 3 ]]; then
+              echo "Build attempt ${attempt} failed; retrying in 15s..."
+              sleep 15
+            fi
+          done
+          exit 1
 
       - name: Rename APKs with version and architecture
         run: |
