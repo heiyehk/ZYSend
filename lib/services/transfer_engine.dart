@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -29,6 +30,7 @@ class _PeerConnection {
     required this.remotePort,
     required this.peerInfo,
     required this.peerCertFingerprint,
+    this.capabilities = const <String>{},
   });
 
   final String peerId;
@@ -38,6 +40,7 @@ class _PeerConnection {
   int remotePort;
   LocalDeviceInfo peerInfo;
   String peerCertFingerprint;
+  final Set<String> capabilities;
   Timer? heartbeatTimer;
   bool superseded = false;
 
@@ -82,11 +85,115 @@ class _OutgoingOffer {
   final String downloadToken;
   final String? groupId;
   final String? groupName;
-  HttpClient? activeUploadClient;
+  final List<VoidCallback> activeCancels = [];
   bool acceptedOrTerminal = false;
+  bool rangeStarted = false;
   bool wsFallbackTried = false;
   bool cancelled = false;
   bool completed = false;
+}
+
+enum _RangeOutcome {
+  completed,
+  expired,
+  fallbackToSingle,
+  fallbackToWs,
+  failed,
+}
+
+class _PooledHttpClient {
+  _PooledHttpClient(this.client, this.fingerprint);
+
+  final HttpClient client;
+  final String fingerprint;
+}
+
+class _WsWindowState {
+  int ackedSeq = 0;
+  Completer<bool>? waiter;
+
+  void advance(int seq) {
+    if (seq > ackedSeq) {
+      ackedSeq = seq;
+    }
+    final w = waiter;
+    if (w != null && !w.isCompleted) {
+      waiter = null;
+      w.complete(true);
+    }
+  }
+
+  void fail() {
+    final w = waiter;
+    if (w != null && !w.isCompleted) {
+      waiter = null;
+      w.complete(false);
+    }
+  }
+}
+
+class _BufferedFileWriter {
+  _BufferedFileWriter._(this._raf, int bufferSize)
+      : _buffer = Uint8List(bufferSize);
+
+  static Future<_BufferedFileWriter> open(
+    File file, {
+    int bufferSize = 512 * 1024,
+  }) async {
+    final raf = await file.open(mode: FileMode.write);
+    return _BufferedFileWriter._(raf, bufferSize);
+  }
+
+  final RandomAccessFile _raf;
+  final Uint8List _buffer;
+  int _offset = 0;
+  bool _closed = false;
+
+  Future<void> write(List<int> data) async {
+    if (_closed || data.isEmpty) return;
+    if (_offset == 0 && data.length >= _buffer.length) {
+      await _raf.writeFrom(data);
+      return;
+    }
+    var srcOffset = 0;
+    while (srcOffset < data.length) {
+      final space = _buffer.length - _offset;
+      final remaining = data.length - srcOffset;
+      final toCopy = remaining < space ? remaining : space;
+      _buffer.setRange(_offset, _offset + toCopy, data, srcOffset);
+      _offset += toCopy;
+      srcOffset += toCopy;
+      if (_offset == _buffer.length) {
+        await _raf.writeFrom(_buffer);
+        _offset = 0;
+      }
+    }
+  }
+
+  Future<void> flush() async {
+    if (_closed) return;
+    if (_offset > 0) {
+      await _raf.writeFrom(_buffer, 0, _offset);
+      _offset = 0;
+    }
+    await _raf.flush();
+  }
+
+  Future<void> close({bool flushToDisk = true}) async {
+    if (_closed) return;
+    _closed = true;
+    try {
+      if (flushToDisk) {
+        if (_offset > 0) {
+          await _raf.writeFrom(_buffer, 0, _offset);
+          _offset = 0;
+        }
+        await _raf.flush();
+      }
+    } finally {
+      await _raf.close();
+    }
+  }
 }
 
 class _IncomingTransfer {
@@ -108,11 +215,12 @@ class _IncomingTransfer {
   final String mimeType;
   final String downloadToken;
   String? pushToken;
-  HttpClient? activeDownloadClient;
+  final List<VoidCallback> activeCancels = [];
   File? partFile;
   bool wsFallbackTried = false;
+  int? wsStreamId;
   File? wsFinalTarget;
-  IOSink? wsSink;
+  _BufferedFileWriter? wsWriter;
   int wsReceivedBytes = 0;
   int wsStartMs = 0;
   int wsLastEmitMs = 0;
@@ -229,15 +337,228 @@ class TransferEngine {
   final Map<String, Completer<bool>> _pendingFileOfferAcks = {};
   final Map<String, Completer<bool>> _pendingRecallAcks = {};
   final Map<String, Completer<bool>> _pendingWsChunkAcks = {};
+  final Map<String, _WsWindowState> _wsWindowStates = {};
+  final Map<String, _IncomingTransfer> _wsBinaryStreams = {};
+  final Map<String, _PooledHttpClient> _peerHttpClients = {};
   final Map<String, _OutgoingOffer> _outgoingOffers = {};
   final Map<String, _IncomingTransfer> _incomingTransfers = {};
+  int _nextWsStreamId = 0;
   String? _lastError;
 
   @visibleForTesting
   bool debugForceWsFileFallback = false;
 
+  @visibleForTesting
+  int debugParallelRangeMinSize = _parallelRangeDefaultMinSize;
+
+  @visibleForTesting
+  int? debugAbortRangeAfterBytes;
+
+  @visibleForTesting
+  bool debugDisableCapabilities = false;
+
+  static const List<String> _localCapabilities = [
+    'range_download',
+    'ws_binary_v2',
+  ];
+  static const int _fileIoChunkSize = 512 * 1024;
+  static const int _parallelRangeDefaultMinSize = 16 * 1024 * 1024;
+  static const int _parallelRangeMaxStreams = 4;
+
   static const int _wsFileChunkSize = 48 * 1024;
   static const int _wsAckInterval = 8;
+
+  static const int _wsBinaryMagic0 = 0x5A; // 'Z'
+  static const int _wsBinaryMagic1 = 0x59; // 'Y'
+  static const int _wsBinaryVersion = 0x01;
+  static const int _wsBinaryHeaderBytes = 12;
+  static const int _wsBinaryChunkSize = 256 * 1024;
+  static const int _wsWindowBytes = 4 * 1024 * 1024;
+  static const int _wsBinaryAckEveryChunks = 4;
+
+  List<String> get _advertisedCapabilities =>
+      debugDisableCapabilities ? const <String>[] : _localCapabilities;
+
+  HttpClient _acquirePeerHttpClient(
+    String peerId,
+    String fingerprint, {
+    Duration connectionTimeout = const Duration(seconds: 10),
+  }) {
+    final normalizedFp = fingerprint.toUpperCase();
+    final existing = _peerHttpClients[peerId];
+    if (existing != null && existing.fingerprint == normalizedFp) {
+      return existing.client;
+    }
+    if (existing != null) {
+      try {
+        existing.client.close(force: true);
+      } catch (_) {}
+    }
+    final client = createPinnedHttpClient(
+      expectedFingerprint: normalizedFp.isNotEmpty ? normalizedFp : null,
+      connectionTimeout: connectionTimeout,
+      maxConnectionsPerHost: 6,
+    );
+    _peerHttpClients[peerId] = _PooledHttpClient(client, normalizedFp);
+    return client;
+  }
+
+  void _evictPeerHttpClient(String peerId) {
+    final pooled = _peerHttpClients.remove(peerId);
+    if (pooled != null) {
+      try {
+        pooled.client.close(force: true);
+      } catch (_) {}
+    }
+  }
+
+  void _runCancelCallbacks(List<VoidCallback> callbacks) {
+    if (callbacks.isEmpty) return;
+    final snapshot = List<VoidCallback>.of(callbacks);
+    callbacks.clear();
+    for (final cb in snapshot) {
+      try {
+        cb();
+      } catch (_) {}
+    }
+  }
+
+  bool _isRetryableHttpError(Object error) {
+    if (error is HttpException) {
+      final msg = error.message;
+      if (msg == 'Transfer cancelled' ||
+          msg == 'debug_abort_range' ||
+          msg == 'debug_force_ws_fallback' ||
+          msg == 'Range overflow' ||
+          msg.startsWith('HTTP ') ||
+          msg.startsWith('Range incomplete')) {
+        return false;
+      }
+      return true;
+    }
+    return error is SocketException || error is HandshakeException;
+  }
+
+  Future<void> _discardResponse(HttpClientResponse resp) async {
+    try {
+      final sub = resp.listen((_) {}, onError: (_) {});
+      await sub.cancel();
+    } catch (_) {}
+  }
+
+  Future<void> _consumeResponseStream(
+    HttpClientResponse resp,
+    List<VoidCallback> cancelRegistry, {
+    List<VoidCallback>? extraCancelRegistry,
+    required FutureOr<void> Function(List<int> chunk) onChunk,
+    required bool Function() isCancelled,
+  }) async {
+    if (isCancelled()) {
+      unawaited(_discardResponse(resp));
+      throw const HttpException('Transfer cancelled');
+    }
+    final done = Completer<void>();
+    var closed = false;
+    late StreamSubscription<List<int>> sub;
+
+    void fail(Object error, StackTrace stackTrace) {
+      if (closed) return;
+      closed = true;
+      unawaited(sub.cancel().catchError((_) {}));
+      if (!done.isCompleted) {
+        done.completeError(error, stackTrace);
+      }
+    }
+
+    void cancelAction() {
+      fail(const HttpException('Transfer cancelled'), StackTrace.current);
+    }
+
+    sub = resp.listen(
+      (chunk) {
+        if (closed) return;
+        if (isCancelled()) {
+          cancelAction();
+          return;
+        }
+        try {
+          final result = onChunk(chunk);
+          if (result is Future<void>) {
+            sub.pause();
+            result.then(
+              (_) {
+                if (!closed) sub.resume();
+              },
+              onError: fail,
+            );
+          }
+        } catch (e, st) {
+          fail(e, st);
+        }
+      },
+      onError: fail,
+      onDone: () {
+        closed = true;
+        if (!done.isCompleted) done.complete();
+      },
+      cancelOnError: true,
+    );
+
+    cancelRegistry.add(cancelAction);
+    extraCancelRegistry?.add(cancelAction);
+    try {
+      await done.future;
+    } finally {
+      cancelRegistry.remove(cancelAction);
+      extraCancelRegistry?.remove(cancelAction);
+    }
+  }
+
+  void _notifySenderTransferFailed(
+    _PeerConnection? conn,
+    _IncomingTransfer incoming,
+    Object error,
+  ) {
+    if (conn != null && conn.socket.readyState == WebSocket.open) {
+      conn.sendJson({
+        'type': 'file_cancel',
+        'transferId': incoming.transferId,
+        'messageId': incoming.messageId,
+        'reason': 'transfer_failed',
+        'error': '对方接收失败：$error',
+      });
+    }
+  }
+
+  Stream<Uint8List> _openChunkedFileStream(
+    File file, {
+    int start = 0,
+    int? end,
+    int chunkSize = _fileIoChunkSize,
+    bool Function()? isCancelled,
+  }) async* {
+    final raf = await file.open(mode: FileMode.read);
+    try {
+      if (start > 0) {
+        await raf.setPosition(start);
+      }
+      int? remaining = end != null ? math.max(0, end - start) : null;
+      while (remaining == null || remaining > 0) {
+        if (isCancelled?.call() == true) {
+          throw const HttpException('Transfer cancelled');
+        }
+        final toRead = remaining == null ? chunkSize : math.min(chunkSize, remaining);
+        final chunk = await raf.read(toRead);
+        if (chunk.isEmpty) break;
+        if (remaining != null) {
+          remaining -= chunk.length;
+        }
+        yield chunk;
+      }
+    } finally {
+      await raf.close();
+    }
+  }
 
   LocalDeviceInfo get localInfo => _localInfo;
   Directory get saveDirectory => _saveDirectory;
@@ -270,26 +591,38 @@ class TransferEngine {
       if (offer.peerId == peerId) {
         final ack = _pendingWsChunkAcks.remove(offer.transferId);
         if (ack != null && !ack.isCompleted) ack.complete(false);
+        _wsWindowStates.remove(offer.transferId)?.fail();
       }
     }
+    _wsBinaryStreams.removeWhere((_, transfer) => transfer.peerId == peerId);
+    _evictPeerHttpClient(peerId);
   }
 
   void _disposeOutgoing(_OutgoingOffer offer) {
     offer.cancelled = true;
     offer.acceptedOrTerminal = true;
-    offer.activeUploadClient?.close(force: true);
+    _runCancelCallbacks(offer.activeCancels);
     final ack = _pendingWsChunkAcks.remove(offer.transferId);
     if (ack != null && !ack.isCompleted) ack.complete(false);
+    _wsWindowStates.remove(offer.transferId)?.fail();
     final offerAck = _pendingFileOfferAcks.remove(offer.transferId);
     if (offerAck != null && !offerAck.isCompleted) offerAck.complete(false);
   }
 
-  Future<void> _closeIncomingSinkAndPart(_IncomingTransfer incoming) async {
-    final sink = incoming.wsSink;
-    incoming.wsSink = null;
-    if (sink != null) {
+  Future<void> _closeIncomingSinkAndPart(
+    _IncomingTransfer incoming, {
+    bool flushToDisk = false,
+  }) async {
+    final streamId = incoming.wsStreamId;
+    if (streamId != null) {
+      incoming.wsStreamId = null;
+      _wsBinaryStreams.remove('${incoming.peerId}:$streamId');
+    }
+    final writer = incoming.wsWriter;
+    incoming.wsWriter = null;
+    if (writer != null) {
       try {
-        await sink.close();
+        await writer.close(flushToDisk: flushToDisk);
       } catch (_) {}
     }
     await _deleteIfExists(incoming.partFile);
@@ -302,7 +635,12 @@ class TransferEngine {
     incoming.cancelled = true;
     incoming.pushStartTimer?.cancel();
     incoming.pushStartTimer = null;
-    incoming.activeDownloadClient?.close(force: true);
+    final streamId = incoming.wsStreamId;
+    if (streamId != null) {
+      incoming.wsStreamId = null;
+      _wsBinaryStreams.remove('${incoming.peerId}:$streamId');
+    }
+    _runCancelCallbacks(incoming.activeCancels);
     if (queueCleanup) {
       incoming.wsQueue =
           incoming.wsQueue.then((_) => _closeIncomingSinkAndPart(incoming));
@@ -353,8 +691,10 @@ class TransferEngine {
   }
 
   Future<bool> _checkSocketAlive(_PeerConnection conn) async {
-    final prev = _pendingPings.remove(conn.peerId);
-    if (prev != null && !prev.isCompleted) prev.complete(false);
+    final existing = _pendingPings[conn.peerId];
+    if (existing != null && !existing.isCompleted) {
+      return existing.future;
+    }
     final completer = Completer<bool>();
     _pendingPings[conn.peerId] = completer;
     try {
@@ -362,16 +702,18 @@ class TransferEngine {
       return await completer.future.timeout(
         const Duration(milliseconds: 1200),
         onTimeout: () {
-          if (_pendingPings[conn.peerId] == completer) {
+          if (identical(_pendingPings[conn.peerId], completer)) {
             _pendingPings.remove(conn.peerId);
           }
+          if (!completer.isCompleted) completer.complete(false);
           return false;
         },
       );
     } catch (_) {
-      if (_pendingPings[conn.peerId] == completer) {
+      if (identical(_pendingPings[conn.peerId], completer)) {
         _pendingPings.remove(conn.peerId);
       }
+      if (!completer.isCompleted) completer.complete(false);
       return false;
     }
   }
@@ -419,17 +761,23 @@ class TransferEngine {
         }
       }
       if (!alive) {
-        await _dropConnection(peerId, notify: true);
+        await _dropConnection(peerId, notify: true, onlyIf: conn);
       }
     }
   }
 
-  Future<void> _dropConnection(String peerId, {required bool notify}) async {
+  Future<void> _dropConnection(
+    String peerId, {
+    required bool notify,
+    _PeerConnection? onlyIf,
+  }) async {
+    final current = _connections[peerId];
+    if (current == null) return;
+    if (onlyIf != null && !identical(current, onlyIf)) return;
     _cleanupPeerWaiters(peerId);
-    final conn = _connections.remove(peerId);
-    if (conn == null) return;
-    conn.superseded = true;
-    await conn.close(reason: 'stale');
+    _connections.remove(peerId);
+    current.superseded = true;
+    await current.close(reason: 'stale');
     if (notify) {
       _failPendingTransfersForPeer(peerId);
       onPeerDisconnected?.call(peerId);
@@ -447,6 +795,13 @@ class TransferEngine {
 
   void updateTlsIdentity(TlsIdentity identity) {
     _tlsIdentity = identity;
+    final pooled = _peerHttpClients.values.toList();
+    _peerHttpClients.clear();
+    for (final entry in pooled) {
+      try {
+        entry.client.close(force: true);
+      } catch (_) {}
+    }
     updateLocalInfo(_localInfo);
   }
 
@@ -536,6 +891,12 @@ class TransferEngine {
     }
     _pendingWsChunkAcks.clear();
 
+    for (final state in _wsWindowStates.values) {
+      state.fail();
+    }
+    _wsWindowStates.clear();
+    _wsBinaryStreams.clear();
+
     for (final offer in _outgoingOffers.values) {
       if (!offer.completed && !offer.cancelled) {
         try {
@@ -548,7 +909,7 @@ class TransferEngine {
         } catch (_) {}
       }
       offer.cancelled = true;
-      offer.activeUploadClient?.close(force: true);
+      _runCancelCallbacks(offer.activeCancels);
     }
     _outgoingOffers.clear();
 
@@ -556,17 +917,26 @@ class TransferEngine {
       transfer.cancelled = true;
       transfer.pushStartTimer?.cancel();
       transfer.pushStartTimer = null;
-      transfer.activeDownloadClient?.close(force: true);
-      final sink = transfer.wsSink;
-      transfer.wsSink = null;
-      if (sink != null) {
+      _runCancelCallbacks(transfer.activeCancels);
+      await transfer.wsQueue.catchError((_) {});
+      final writer = transfer.wsWriter;
+      transfer.wsWriter = null;
+      if (writer != null) {
         try {
-          await sink.close();
+          await writer.close(flushToDisk: false);
         } catch (_) {}
       }
       await _deleteIfExists(transfer.partFile);
     }
     _incomingTransfers.clear();
+
+    final pooled = _peerHttpClients.values.toList();
+    _peerHttpClients.clear();
+    for (final entry in pooled) {
+      try {
+        entry.client.close(force: true);
+      } catch (_) {}
+    }
 
     final conns = _connections.values.toList();
     _connections.clear();
@@ -775,14 +1145,85 @@ class TransferEngine {
 
     offer.acceptedOrTerminal = true;
     final actualSize = await file.length();
+    request.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    request.response.headers.set(HttpHeaders.contentTypeHeader, offer.mimeType);
+    request.response.headers.set(
+      'content-disposition',
+      "attachment; filename=\"${Uri.encodeComponent(offer.fileName)}\"",
+    );
+
+    final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+    int rangeStart = 0;
+    int rangeEnd = actualSize > 0 ? actualSize - 1 : -1;
+    var isPartial = false;
+
+    if (rangeHeader != null && actualSize > 0) {
+      final match = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rangeHeader.trim());
+      if (match != null) {
+        final parsedStart = int.tryParse(match.group(1)!);
+        final endGroup = match.group(2)!;
+        final parsedEnd =
+            endGroup.isEmpty ? actualSize - 1 : int.tryParse(endGroup);
+        if (parsedStart == null ||
+            parsedEnd == null ||
+            parsedStart < 0 ||
+            parsedStart >= actualSize ||
+            parsedEnd < parsedStart) {
+          request.response
+            ..statusCode = HttpStatus.requestedRangeNotSatisfiable
+            ..headers.set(HttpHeaders.contentRangeHeader, 'bytes */$actualSize');
+          await request.response.close();
+          return;
+        }
+        rangeStart = parsedStart;
+        rangeEnd = math.min(parsedEnd, actualSize - 1);
+        isPartial = true;
+      }
+    }
+
+    if (isPartial) {
+      final length = rangeEnd - rangeStart + 1;
+      request.response
+        ..statusCode = HttpStatus.partialContent
+        ..bufferOutput = false
+        ..headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $rangeStart-$rangeEnd/$actualSize',
+        )
+        ..contentLength = length;
+      if (!offer.rangeStarted) {
+        offer.rangeStarted = true;
+        onMessageUpdated?.call(
+          offer.peerId,
+          offer.messageId,
+          status: MessageStatus.transferring,
+          transferredBytes: 0,
+          speedBytesPerSec: 0,
+          clearError: true,
+        );
+      }
+      try {
+        final stream = _openChunkedFileStream(
+          file,
+          start: rangeStart,
+          end: rangeEnd + 1,
+          isCancelled: () => offer.cancelled,
+        );
+        await request.response.addStream(stream);
+        await request.response.close();
+      } catch (e) {
+        // Always close the response so cancelled Range streams don't linger.
+      } finally {
+        try {
+          await request.response.close();
+        } catch (_) {}
+      }
+      return;
+    }
+
     request.response
       ..statusCode = HttpStatus.ok
       ..bufferOutput = false
-      ..headers.set(HttpHeaders.contentTypeHeader, offer.mimeType)
-      ..headers.set(
-        'content-disposition',
-        "attachment; filename=\"${Uri.encodeComponent(offer.fileName)}\"",
-      )
       ..contentLength = actualSize;
 
     onMessageUpdated?.call(
@@ -801,10 +1242,10 @@ class TransferEngine {
     );
 
     try {
-      final trackedStream = file.openRead().map((chunk) {
-        if (offer.cancelled) {
-          throw const HttpException('Transfer cancelled');
-        }
+      final trackedStream = _openChunkedFileStream(
+        file,
+        isCancelled: () => offer.cancelled,
+      ).map((chunk) {
         reporter.add(chunk.length);
         return chunk;
       });
@@ -872,7 +1313,10 @@ class TransferEngine {
       clearError: true,
     );
 
-    final sink = partFile.openWrite();
+    final writer = await _BufferedFileWriter.open(
+      partFile,
+      bufferSize: _fileIoChunkSize,
+    );
     final reporter = _ProgressReporter(
       peerId: incoming.peerId,
       messageId: incoming.messageId,
@@ -886,12 +1330,11 @@ class TransferEngine {
         if (incoming.cancelled) {
           throw const HttpException('Transfer cancelled');
         }
-        sink.add(chunk);
+        await writer.write(chunk);
         reporter.add(chunk.length);
       }
       final received = reporter.bytes;
-      await sink.flush();
-      await sink.close();
+      await writer.close(flushToDisk: true);
 
       await partFile.rename(finalTarget.path);
       final savedPublic = await _persistIfNeeded(
@@ -930,7 +1373,7 @@ class TransferEngine {
     } catch (e) {
       final received = reporter.bytes;
       try {
-        await sink.close();
+        await writer.close(flushToDisk: false);
       } catch (_) {}
       try {
         if (await partFile.exists()) await partFile.delete();
@@ -939,6 +1382,7 @@ class TransferEngine {
         _incomingTransfers.remove(transferId);
       }
       if (!incoming.cancelled && (received > 0 || incoming.wsFallbackTried)) {
+        _notifySenderTransferFailed(_connections[incoming.peerId], incoming, e);
         onMessageUpdated?.call(
           incoming.peerId,
           incoming.messageId,
@@ -1025,6 +1469,7 @@ class TransferEngine {
       ws.add(jsonEncode({
         'type': 'hello',
         'device': _localInfo.toJson(),
+        'capabilities': _advertisedCapabilities,
       }));
 
       final peer = await helloCompleter.future.timeout(
@@ -1089,6 +1534,13 @@ class TransferEngine {
 
     ws.listen(
       (rawData) {
+        if (rawData is List<int>) {
+          final conn = boundConn;
+          if (conn != null && !conn.superseded) {
+            _handleWsBinaryFrame(conn, rawData);
+          }
+          return;
+        }
         if (rawData is! String) return;
         Map<String, dynamic> data;
         try {
@@ -1164,6 +1616,10 @@ class TransferEngine {
             unawaited(existing.close(reason: 'superseded'));
           }
 
+          final rawCaps = data['capabilities'];
+          final peerCapabilities = rawCaps is List
+              ? rawCaps.whereType<String>().toSet()
+              : const <String>{};
           boundConn = _PeerConnection(
             peerId: info.id,
             socket: ws,
@@ -1172,6 +1628,7 @@ class TransferEngine {
             remotePort: effectivePort,
             peerInfo: info,
             peerCertFingerprint: effectiveFingerprint,
+            capabilities: peerCapabilities,
           );
           _connections[info.id] = boundConn!;
           boundConn!.heartbeatTimer = Timer.periodic(
@@ -1187,6 +1644,7 @@ class TransferEngine {
             boundConn!.sendJson({
               'type': 'hello_ack',
               'device': _localInfo.toJson(),
+              'capabilities': _advertisedCapabilities,
             });
           }
 
@@ -1208,7 +1666,7 @@ class TransferEngine {
         }
 
         final conn = boundConn;
-        if (conn == null) return;
+        if (conn == null || conn.superseded) return;
         _handleWsFrame(conn, type, data);
       },
       onDone: () {
@@ -1425,6 +1883,12 @@ class TransferEngine {
         incoming.pushStartTimer?.cancel();
         incoming.pushStartTimer = null;
         incoming.wsFallbackTried = true;
+        final isBinary = data['binary'] == true;
+        final streamId = (data['streamId'] as num?)?.toInt();
+        if (isBinary && streamId != null && streamId > 0) {
+          incoming.wsStreamId = streamId;
+          _wsBinaryStreams['${conn.peerId}:$streamId'] = incoming;
+        }
         incoming.wsQueue = incoming.wsQueue.then((_) async {
           if (incoming.cancelled || incoming.completed) return;
           try {
@@ -1434,7 +1898,10 @@ class TransferEngine {
             final partFile = File('${finalTarget.path}.part');
             incoming.wsFinalTarget = finalTarget;
             incoming.partFile = partFile;
-            incoming.wsSink = partFile.openWrite();
+            incoming.wsWriter = await _BufferedFileWriter.open(
+              partFile,
+              bufferSize: _fileIoChunkSize,
+            );
             incoming.wsReceivedBytes = 0;
             final nowMs = DateTime.now().millisecondsSinceEpoch;
             incoming.wsStartMs = nowMs;
@@ -1463,11 +1930,11 @@ class TransferEngine {
         if (incoming == null || incoming.cancelled) return;
         incoming.wsQueue = incoming.wsQueue.then((_) async {
           if (incoming.cancelled || incoming.completed) return;
-          final sink = incoming.wsSink;
-          if (sink == null) return;
+          final writer = incoming.wsWriter;
+          if (writer == null) return;
           try {
             final bytes = base64Decode(b64);
-            sink.add(bytes);
+            await writer.write(bytes);
             incoming.wsReceivedBytes += bytes.length;
             final nowMs = DateTime.now().millisecondsSinceEpoch;
             if (nowMs - incoming.wsLastEmitMs >= 150) {
@@ -1491,7 +1958,6 @@ class TransferEngine {
               incoming.wsLastEmitMs = nowMs;
             }
             if (needAck) {
-              await sink.flush();
               conn.sendJson({
                 'type': 'file_ws_ack',
                 'transferId': transferId,
@@ -1511,17 +1977,21 @@ class TransferEngine {
         if (incoming == null || incoming.cancelled) return;
         incoming.wsQueue = incoming.wsQueue.then((_) async {
           if (incoming.cancelled || incoming.completed) return;
-          final sink = incoming.wsSink;
-          incoming.wsSink = null;
+          final streamId = incoming.wsStreamId;
+          if (streamId != null) {
+            incoming.wsStreamId = null;
+            _wsBinaryStreams.remove('${incoming.peerId}:$streamId');
+          }
+          final writer = incoming.wsWriter;
+          incoming.wsWriter = null;
           final partFile = incoming.partFile;
           final finalTarget = incoming.wsFinalTarget;
-          if (sink == null || partFile == null || finalTarget == null) {
+          if (writer == null || partFile == null || finalTarget == null) {
             await _failIncomingWsTransfer(conn, incoming, '接收文件未正确初始化');
             return;
           }
           try {
-            await sink.flush();
-            await sink.close();
+            await writer.close(flushToDisk: true);
             await partFile.rename(finalTarget.path);
             final savedPublic = await _persistIfNeeded(
               finalTarget.path,
@@ -1560,7 +2030,15 @@ class TransferEngine {
 
       case 'file_ws_ack':
         final transferId = data['transferId'] as String?;
+        final seq = (data['seq'] as num?)?.toInt();
         if (transferId != null) {
+          if (seq != null && seq > 0) {
+            final window = _wsWindowStates[transferId];
+            if (window != null) {
+              window.advance(seq);
+              return;
+            }
+          }
           final ack = _pendingWsChunkAcks.remove(transferId);
           if (ack != null && !ack.isCompleted) ack.complete(true);
         }
@@ -1621,12 +2099,22 @@ class TransferEngine {
           final offer = _outgoingOffers.remove(transferId);
           if (offer != null) {
             _disposeOutgoing(offer);
-            onMessageUpdated?.call(
-              offer.peerId,
-              offer.messageId,
-              status: MessageStatus.cancelled,
-              speedBytesPerSec: 0,
-            );
+            if (reason == 'transfer_failed') {
+              onMessageUpdated?.call(
+                offer.peerId,
+                offer.messageId,
+                status: MessageStatus.failed,
+                speedBytesPerSec: 0,
+                errorMessage: (data['error'] as String?) ?? '对方接收失败',
+              );
+            } else {
+              onMessageUpdated?.call(
+                offer.peerId,
+                offer.messageId,
+                status: MessageStatus.cancelled,
+                speedBytesPerSec: 0,
+              );
+            }
             return;
           }
           final incoming = _incomingTransfers.remove(transferId);
@@ -1763,7 +2251,13 @@ class TransferEngine {
     final existing = _connections[peer.id];
     if (existing != null && existing.socket.readyState == WebSocket.open) {
       if (await tryConn(existing)) return true;
-      await _dropConnection(peer.id, notify: false);
+      await _dropConnection(peer.id, notify: false, onlyIf: existing);
+      final replacement = _connections[peer.id];
+      if (replacement != null &&
+          !identical(replacement, existing) &&
+          replacement.socket.readyState == WebSocket.open) {
+        if (await tryConn(replacement)) return true;
+      }
     }
 
     await connectToPeer(
@@ -2015,7 +2509,7 @@ class TransferEngine {
         onIncomingOfferCancelled?.call(incoming.peerId, incoming.messageId);
         unawaited(_checkSocketAlive(conn).then((alive) {
           if (!alive) {
-            return _dropConnection(conn.peerId, notify: true);
+            return _dropConnection(conn.peerId, notify: true, onlyIf: conn);
           }
           return null;
         }));
@@ -2030,6 +2524,64 @@ class TransferEngine {
     }
   }
 
+  void _handleWsBinaryFrame(_PeerConnection conn, List<int> raw) {
+    if (raw.length < _wsBinaryHeaderBytes) return;
+    final bytes = raw is Uint8List ? raw : Uint8List.fromList(raw);
+    if (bytes[0] != _wsBinaryMagic0 ||
+        bytes[1] != _wsBinaryMagic1 ||
+        bytes[2] != _wsBinaryVersion) {
+      return;
+    }
+    final flags = bytes[3];
+    final header = ByteData.sublistView(bytes, 0, _wsBinaryHeaderBytes);
+    final streamId = header.getUint32(4, Endian.big);
+    final seq = header.getUint32(8, Endian.big);
+    final incoming = _wsBinaryStreams['${conn.peerId}:$streamId'];
+    if (incoming == null || incoming.cancelled || incoming.completed) return;
+    final payload = Uint8List.sublistView(bytes, _wsBinaryHeaderBytes);
+    final needAck = (flags & 0x01) != 0;
+
+    incoming.wsQueue = incoming.wsQueue.then((_) async {
+      if (incoming.cancelled || incoming.completed) return;
+      final writer = incoming.wsWriter;
+      if (writer == null) return;
+      try {
+        await writer.write(payload);
+        incoming.wsReceivedBytes += payload.length;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - incoming.wsLastEmitMs >= 150) {
+          final elapsedSec =
+              ((nowMs - incoming.wsStartMs) / 1000).clamp(0.001, 1e9);
+          final speed = incoming.wsReceivedBytes / elapsedSec;
+          onMessageUpdated?.call(
+            incoming.peerId,
+            incoming.messageId,
+            status: MessageStatus.transferring,
+            transferredBytes: incoming.wsReceivedBytes,
+            speedBytesPerSec: speed,
+          );
+          conn.sendJson({
+            'type': 'file_progress',
+            'transferId': incoming.transferId,
+            'messageId': incoming.messageId,
+            'transferredBytes': incoming.wsReceivedBytes,
+            'speedBytesPerSec': speed,
+          });
+          incoming.wsLastEmitMs = nowMs;
+        }
+        if (needAck) {
+          conn.sendJson({
+            'type': 'file_ws_ack',
+            'transferId': incoming.transferId,
+            'seq': seq,
+          });
+        }
+      } catch (e) {
+        await _failIncomingWsTransfer(conn, incoming, '接收数据失败：$e');
+      }
+    });
+  }
+
   Future<void> _downloadPullFile(
     _PeerConnection conn,
     _IncomingTransfer incoming,
@@ -2039,63 +2591,277 @@ class TransferEngine {
     final partFile = File('${finalTarget.path}.part');
     incoming.partFile = partFile;
 
-    final client = createPinnedHttpClient(
-      expectedFingerprint: conn.peerCertFingerprint.isNotEmpty
-          ? conn.peerCertFingerprint
-          : null,
-      connectionTimeout: const Duration(seconds: 10),
+    final client = _acquirePeerHttpClient(
+      conn.peerId,
+      conn.peerCertFingerprint,
     );
-    incoming.activeDownloadClient = client;
 
-    IOSink? sink;
-    var received = 0;
+    if (debugForceWsFileFallback) {
+      await _deleteIfExists(partFile);
+      if (!incoming.cancelled &&
+          !incoming.wsFallbackTried &&
+          conn.socket.readyState == WebSocket.open) {
+        incoming.wsFallbackTried = true;
+        conn.sendJson({
+          'type': 'file_accept',
+          'transferId': incoming.transferId,
+          'messageId': incoming.messageId,
+          'mode': 'ws_stream',
+        });
+      }
+      return;
+    }
+
+    final useParallelRange =
+        conn.capabilities.contains('range_download') &&
+            incoming.fileSize >= debugParallelRangeMinSize &&
+            incoming.fileSize >= 2;
+    if (useParallelRange) {
+      final outcome = await _downloadPullFileParallelRange(
+        conn,
+        incoming,
+        client,
+        finalTarget,
+        partFile,
+      );
+      if (outcome != _RangeOutcome.fallbackToSingle) {
+        return;
+      }
+    }
+
+    await _downloadPullFileSingle(
+      conn,
+      incoming,
+      client,
+      finalTarget,
+      partFile,
+    );
+  }
+
+  Future<_RangeOutcome> _downloadPullFileParallelRange(
+    _PeerConnection conn,
+    _IncomingTransfer incoming,
+    HttpClient client,
+    File finalTarget,
+    File partFile,
+  ) async {
+    final totalSize = incoming.fileSize;
+    final desiredStreams =
+        totalSize >= 64 * 1024 * 1024 ? _parallelRangeMaxStreams : 3;
+    final streamCount = math.min(desiredStreams, totalSize);
+    final segmentSize = (totalSize + streamCount - 1) ~/ streamCount;
+    final uri = Uri(
+      scheme: 'https',
+      host: conn.remoteIp,
+      port: conn.remotePort,
+      path: '/api/v1/files/download/${incoming.transferId}',
+      queryParameters: {'token': incoming.downloadToken},
+    );
+
+    final raf = await partFile.open(mode: FileMode.write);
+    await raf.truncate(totalSize);
+
+    final reporter = _ProgressReporter(
+      peerId: incoming.peerId,
+      messageId: incoming.messageId,
+      transferId: incoming.transferId,
+      conn: conn,
+      onEmit: onMessageUpdated,
+    );
+
+    Future<void> writeChain = Future<void>.value();
+    var aborted = false;
+    var expiredOffer = false;
+    var fallbackToSingle = false;
+    Object? firstError;
+
+    final workerCancels = <VoidCallback>[];
+    void abortWorkers() {
+      aborted = true;
+      _runCancelCallbacks(workerCancels);
+    }
+
+    Future<void> enqueueWrite(int offset, Uint8List bytes) {
+      final future = writeChain.then((_) async {
+        if (aborted || incoming.cancelled) return;
+        await raf.setPosition(offset);
+        await raf.writeFrom(bytes);
+      });
+      writeChain = future.catchError((Object e) {
+        firstError ??= e;
+        abortWorkers();
+      });
+      return future;
+    }
+
+    Future<void> runWorker(int index) async {
+      final start = index * segmentSize;
+      if (start >= totalSize) return;
+      final end = math.min(start + segmentSize - 1, totalSize - 1);
+      final expectedEnd = end + 1;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        HttpClientRequest? req;
+        VoidCallback? abortReq;
+        var pos = start;
+        final scratch = Uint8List(_fileIoChunkSize);
+        var bufLen = 0;
+        try {
+          req = await client.getUrl(uri);
+          if (incoming.cancelled || aborted) {
+            req.abort();
+            return;
+          }
+          abortReq = () {
+            try {
+              req?.abort();
+            } catch (_) {}
+          };
+          workerCancels.add(abortReq);
+          incoming.activeCancels.add(abortReq);
+          req.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-$end');
+          final resp = await req.close();
+          workerCancels.remove(abortReq);
+          incoming.activeCancels.remove(abortReq);
+          abortReq = null;
+
+          if (incoming.cancelled || aborted) {
+            unawaited(_discardResponse(resp));
+            return;
+          }
+          if (resp.statusCode == HttpStatus.forbidden) {
+            unawaited(_discardResponse(resp));
+            expiredOffer = true;
+            abortWorkers();
+            return;
+          }
+          if (resp.statusCode == HttpStatus.ok ||
+              resp.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
+            unawaited(_discardResponse(resp));
+            fallbackToSingle = true;
+            abortWorkers();
+            return;
+          }
+          if (resp.statusCode != HttpStatus.partialContent) {
+            unawaited(_discardResponse(resp));
+            throw HttpException('HTTP ${resp.statusCode}');
+          }
+
+          final contentRange =
+              resp.headers.value(HttpHeaders.contentRangeHeader)?.trim() ?? '';
+          final rangeMatch =
+              RegExp(r'^bytes\s+(\d+)-(\d+)/(\d+)$').firstMatch(contentRange);
+          final respStart =
+              rangeMatch != null ? int.tryParse(rangeMatch.group(1)!) : null;
+          final respEnd =
+              rangeMatch != null ? int.tryParse(rangeMatch.group(2)!) : null;
+          final respTotal =
+              rangeMatch != null ? int.tryParse(rangeMatch.group(3)!) : null;
+          if (respStart != start || respEnd != end || respTotal != totalSize) {
+            unawaited(_discardResponse(resp));
+            fallbackToSingle = true;
+            abortWorkers();
+            return;
+          }
+          incoming.started = true;
+
+          Future<void> flushScratch() async {
+            if (bufLen == 0) return;
+            final slice =
+                Uint8List.fromList(Uint8List.sublistView(scratch, 0, bufLen));
+            final writeOffset = pos;
+            pos += bufLen;
+            bufLen = 0;
+            await enqueueWrite(writeOffset, slice);
+          }
+
+          await _consumeResponseStream(
+            resp,
+            incoming.activeCancels,
+            extraCancelRegistry: workerCancels,
+            isCancelled: () => incoming.cancelled || aborted,
+            onChunk: (chunk) async {
+              if (debugAbortRangeAfterBytes != null &&
+                  reporter.bytes >= debugAbortRangeAfterBytes!) {
+                throw const HttpException('debug_abort_range');
+              }
+              var srcOff = 0;
+              while (srcOff < chunk.length) {
+                if (incoming.cancelled || aborted) {
+                  throw const HttpException('Transfer cancelled');
+                }
+                final space = scratch.length - bufLen;
+                final take = math.min(space, chunk.length - srcOff);
+                if (pos + bufLen + take > expectedEnd) {
+                  throw const HttpException('Range overflow');
+                }
+                scratch.setRange(bufLen, bufLen + take, chunk, srcOff);
+                bufLen += take;
+                srcOff += take;
+                reporter.add(take);
+                if (bufLen == scratch.length) {
+                  await flushScratch();
+                }
+              }
+            },
+          );
+          await flushScratch();
+          if (pos != expectedEnd) {
+            throw HttpException('Range incomplete: $pos != $expectedEnd');
+          }
+          return;
+        } catch (e) {
+          final canRetry = attempt == 0 &&
+              pos == start &&
+              bufLen == 0 &&
+              !incoming.cancelled &&
+              !aborted &&
+              _isRetryableHttpError(e);
+          if (canRetry) {
+            continue;
+          }
+          if (!aborted && !incoming.cancelled) {
+            firstError ??= e;
+            abortWorkers();
+          }
+          return;
+        } finally {
+          if (abortReq != null) {
+            workerCancels.remove(abortReq);
+            incoming.activeCancels.remove(abortReq);
+          }
+        }
+      }
+    }
 
     try {
-      if (debugForceWsFileFallback) {
-        throw const HttpException('debug_force_ws_fallback');
-      }
-      final uri = Uri(
-        scheme: 'https',
-        host: conn.remoteIp,
-        port: conn.remotePort,
-        path: '/api/v1/files/download/${incoming.transferId}',
-        queryParameters: {'token': incoming.downloadToken},
+      await Future.wait(
+        List<Future<void>>.generate(streamCount, runWorker),
       );
-      final req = await client.getUrl(uri);
-      final resp = await req.close();
-      if (resp.statusCode == HttpStatus.forbidden) {
-        await resp.drain<void>();
+      await writeChain;
+
+      if (expiredOffer) {
+        await raf.close();
         await _deleteIfExists(partFile);
         _incomingTransfers.remove(incoming.transferId);
         incoming.cancelled = true;
         onIncomingOfferCancelled?.call(incoming.peerId, incoming.messageId);
-        return;
+        return _RangeOutcome.expired;
       }
-      if (resp.statusCode != HttpStatus.ok) {
-        throw HttpException('HTTP ${resp.statusCode}');
+      if (fallbackToSingle) {
+        await raf.close();
+        await _deleteIfExists(partFile);
+        incoming.started = false;
+        return _RangeOutcome.fallbackToSingle;
       }
-      incoming.started = true;
+      if (aborted || incoming.cancelled || firstError != null) {
+        throw firstError ?? const HttpException('Transfer cancelled');
+      }
+      if (reporter.bytes != totalSize) {
+        throw HttpException('Size mismatch: ${reporter.bytes} != $totalSize');
+      }
 
-      sink = partFile.openWrite();
-      final reporter = _ProgressReporter(
-        peerId: incoming.peerId,
-        messageId: incoming.messageId,
-        transferId: incoming.transferId,
-        conn: conn,
-        onEmit: onMessageUpdated,
-      );
-      await for (final chunk in resp) {
-        if (incoming.cancelled) {
-          throw const HttpException('Transfer cancelled');
-        }
-        sink.add(chunk);
-        reporter.add(chunk.length);
-      }
-      received = reporter.bytes;
-
-      await sink.flush();
-      await sink.close();
-      sink = null;
+      await raf.flush();
+      await raf.close();
 
       await partFile.rename(finalTarget.path);
       final savedPublic = await _persistIfNeeded(
@@ -2111,7 +2877,7 @@ class TransferEngine {
         incoming.peerId,
         incoming.messageId,
         status: MessageStatus.completed,
-        transferredBytes: received,
+        transferredBytes: totalSize,
         speedBytesPerSec: 0,
         localPath: finalTarget.path,
         contentUri: savedPublic?.contentUri,
@@ -2123,16 +2889,15 @@ class TransferEngine {
         'type': 'file_complete',
         'transferId': incoming.transferId,
         'messageId': incoming.messageId,
-        'transferredBytes': received,
+        'transferredBytes': totalSize,
       });
+      return _RangeOutcome.completed;
     } catch (e) {
-      if (sink != null) {
-        try {
-          await sink.close();
-        } catch (_) {}
-      }
+      try {
+        await raf.close();
+      } catch (_) {}
       await _deleteIfExists(partFile);
-      if (received == 0 &&
+      if (reporter.bytes == 0 &&
           !incoming.cancelled &&
           !incoming.wsFallbackTried &&
           conn.socket.readyState == WebSocket.open) {
@@ -2143,10 +2908,11 @@ class TransferEngine {
           'messageId': incoming.messageId,
           'mode': 'ws_stream',
         });
-        return;
+        return _RangeOutcome.fallbackToWs;
       }
       _incomingTransfers.remove(incoming.transferId);
       if (!incoming.cancelled) {
+        _notifySenderTransferFailed(conn, incoming, e);
         onMessageUpdated?.call(
           incoming.peerId,
           incoming.messageId,
@@ -2155,8 +2921,172 @@ class TransferEngine {
           errorMessage: '下载失败：$e',
         );
       }
-    } finally {
-      client.close(force: true);
+      return _RangeOutcome.failed;
+    }
+  }
+
+  Future<void> _downloadPullFileSingle(
+    _PeerConnection conn,
+    _IncomingTransfer incoming,
+    HttpClient client,
+    File finalTarget,
+    File partFile,
+  ) async {
+    var activeClient = client;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      _BufferedFileWriter? writer;
+      HttpClientRequest? req;
+      VoidCallback? abortReq;
+      var received = 0;
+
+      try {
+        final uri = Uri(
+          scheme: 'https',
+          host: conn.remoteIp,
+          port: conn.remotePort,
+          path: '/api/v1/files/download/${incoming.transferId}',
+          queryParameters: {'token': incoming.downloadToken},
+        );
+        req = await activeClient.getUrl(uri);
+        if (incoming.cancelled) {
+          req.abort();
+          throw const HttpException('Transfer cancelled');
+        }
+        abortReq = () {
+          try {
+            req?.abort();
+          } catch (_) {}
+        };
+        incoming.activeCancels.add(abortReq);
+        final resp = await req.close();
+        incoming.activeCancels.remove(abortReq);
+        abortReq = null;
+
+        if (incoming.cancelled) {
+          unawaited(_discardResponse(resp));
+          throw const HttpException('Transfer cancelled');
+        }
+        if (resp.statusCode == HttpStatus.forbidden) {
+          unawaited(_discardResponse(resp));
+          await _deleteIfExists(partFile);
+          _incomingTransfers.remove(incoming.transferId);
+          incoming.cancelled = true;
+          onIncomingOfferCancelled?.call(incoming.peerId, incoming.messageId);
+          return;
+        }
+        if (resp.statusCode != HttpStatus.ok) {
+          unawaited(_discardResponse(resp));
+          throw HttpException('HTTP ${resp.statusCode}');
+        }
+        incoming.started = true;
+
+        writer = await _BufferedFileWriter.open(
+          partFile,
+          bufferSize: _fileIoChunkSize,
+        );
+        final localWriter = writer;
+        final reporter = _ProgressReporter(
+          peerId: incoming.peerId,
+          messageId: incoming.messageId,
+          transferId: incoming.transferId,
+          conn: conn,
+          onEmit: onMessageUpdated,
+        );
+        await _consumeResponseStream(
+          resp,
+          incoming.activeCancels,
+          isCancelled: () => incoming.cancelled,
+          onChunk: (chunk) async {
+            await localWriter.write(chunk);
+            reporter.add(chunk.length);
+            received = reporter.bytes;
+          },
+        );
+        received = reporter.bytes;
+
+        await writer.close(flushToDisk: true);
+        writer = null;
+
+        await partFile.rename(finalTarget.path);
+        final savedPublic = await _persistIfNeeded(
+          finalTarget.path,
+          p.basename(finalTarget.path),
+          incoming.mimeType,
+        );
+
+        incoming.completed = true;
+        _incomingTransfers.remove(incoming.transferId);
+
+        onMessageUpdated?.call(
+          incoming.peerId,
+          incoming.messageId,
+          status: MessageStatus.completed,
+          transferredBytes: received,
+          speedBytesPerSec: 0,
+          localPath: finalTarget.path,
+          contentUri: savedPublic?.contentUri,
+          displayPath: savedPublic?.displayPath ?? finalTarget.path,
+          clearError: true,
+        );
+
+        conn.sendJson({
+          'type': 'file_complete',
+          'transferId': incoming.transferId,
+          'messageId': incoming.messageId,
+          'transferredBytes': received,
+        });
+        return;
+      } catch (e) {
+        if (writer != null) {
+          try {
+            await writer.close(flushToDisk: false);
+          } catch (_) {}
+          writer = null;
+        }
+        await _deleteIfExists(partFile);
+        final canRetry = attempt == 0 &&
+            received == 0 &&
+            !incoming.cancelled &&
+            _isRetryableHttpError(e);
+        if (canRetry) {
+          incoming.started = false;
+          _evictPeerHttpClient(conn.peerId);
+          activeClient = _acquirePeerHttpClient(
+            conn.peerId,
+            conn.peerCertFingerprint,
+          );
+          continue;
+        }
+        if (received == 0 &&
+            !incoming.cancelled &&
+            !incoming.wsFallbackTried &&
+            conn.socket.readyState == WebSocket.open) {
+          incoming.wsFallbackTried = true;
+          conn.sendJson({
+            'type': 'file_accept',
+            'transferId': incoming.transferId,
+            'messageId': incoming.messageId,
+            'mode': 'ws_stream',
+          });
+          return;
+        }
+        _incomingTransfers.remove(incoming.transferId);
+        if (!incoming.cancelled) {
+          _notifySenderTransferFailed(conn, incoming, e);
+          onMessageUpdated?.call(
+            incoming.peerId,
+            incoming.messageId,
+            status: MessageStatus.failed,
+            speedBytesPerSec: 0,
+            errorMessage: '下载失败：$e',
+          );
+        }
+        return;
+      } finally {
+        if (abortReq != null) {
+          incoming.activeCancels.remove(abortReq);
+        }
+      }
     }
   }
 
@@ -2179,13 +3109,10 @@ class TransferEngine {
     }
 
     final actualSize = await file.length();
-    final client = createPinnedHttpClient(
-      expectedFingerprint: conn.peerCertFingerprint.isNotEmpty
-          ? conn.peerCertFingerprint
-          : null,
-      connectionTimeout: const Duration(seconds: 10),
+    var activeClient = _acquirePeerHttpClient(
+      conn.peerId,
+      conn.peerCertFingerprint,
     );
-    offer.activeUploadClient = client;
 
     onMessageUpdated?.call(
       offer.peerId,
@@ -2202,70 +3129,124 @@ class TransferEngine {
       onEmit: onMessageUpdated,
     );
 
-    try {
-      if (debugForceWsFileFallback) {
-        throw const HttpException('debug_force_ws_fallback');
-      }
-      final uri = Uri(
-        scheme: 'https',
-        host: conn.remoteIp,
-        port: conn.remotePort,
-        path: '/api/v1/files/upload/${offer.transferId}',
-        queryParameters: {'token': pushToken},
-      );
-      final req = await client.postUrl(uri);
-      req.bufferOutput = false;
-      req.contentLength = actualSize;
-      req.headers.set(HttpHeaders.contentTypeHeader, offer.mimeType);
-
-      final trackedStream = file.openRead().map((chunk) {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      HttpClientRequest? req;
+      VoidCallback? abortReq;
+      try {
+        if (debugForceWsFileFallback) {
+          throw const HttpException('debug_force_ws_fallback');
+        }
+        final uri = Uri(
+          scheme: 'https',
+          host: conn.remoteIp,
+          port: conn.remotePort,
+          path: '/api/v1/files/upload/${offer.transferId}',
+          queryParameters: {'token': pushToken},
+        );
+        req = await activeClient.postUrl(uri);
         if (offer.cancelled) {
+          req.abort();
           throw const HttpException('Transfer cancelled');
         }
-        reporter.add(chunk.length);
-        return chunk;
-      });
+        abortReq = () {
+          try {
+            req?.abort();
+          } catch (_) {}
+        };
+        offer.activeCancels.add(abortReq);
+        req.bufferOutput = false;
+        req.contentLength = actualSize;
+        req.headers.set(HttpHeaders.contentTypeHeader, offer.mimeType);
 
-      await req.addStream(trackedStream);
-      final resp = await req.close();
-      await resp.drain<void>();
-      if (resp.statusCode != HttpStatus.ok) {
-        throw HttpException('HTTP ${resp.statusCode}');
-      }
+        final trackedStream = _openChunkedFileStream(
+          file,
+          isCancelled: () => offer.cancelled,
+        ).map((chunk) {
+          reporter.add(chunk.length);
+          return chunk;
+        });
 
-      offer.completed = true;
-      _outgoingOffers.remove(offer.transferId);
-      onMessageUpdated?.call(
-        offer.peerId,
-        offer.messageId,
-        status: MessageStatus.completed,
-        transferredBytes: actualSize,
-        speedBytesPerSec: 0,
-        clearError: true,
-      );
-    } catch (e) {
-      if (!offer.cancelled &&
-          !offer.completed &&
-          !offer.wsFallbackTried &&
-          conn.socket.readyState == WebSocket.open) {
-        offer.wsFallbackTried = true;
-        client.close(force: true);
-        await _streamFileOverWebSocket(conn, offer);
-        return;
-      }
-      _outgoingOffers.remove(offer.transferId);
-      if (!offer.cancelled) {
+        await req.addStream(trackedStream);
+        final resp = await req.close();
+        await resp.drain<void>();
+        if (resp.statusCode != HttpStatus.ok) {
+          throw HttpException('HTTP ${resp.statusCode}');
+        }
+
+        offer.completed = true;
+        _outgoingOffers.remove(offer.transferId);
         onMessageUpdated?.call(
           offer.peerId,
           offer.messageId,
-          status: MessageStatus.failed,
+          status: MessageStatus.completed,
+          transferredBytes: actualSize,
           speedBytesPerSec: 0,
-          errorMessage: '上传失败：$e',
+          clearError: true,
         );
+        return;
+      } catch (e) {
+        final canRetry = attempt == 0 &&
+            !debugForceWsFileFallback &&
+            reporter.bytes == 0 &&
+            !offer.cancelled &&
+            !offer.completed &&
+            _isRetryableHttpError(e);
+        if (canRetry) {
+          _evictPeerHttpClient(conn.peerId);
+          activeClient = _acquirePeerHttpClient(
+            conn.peerId,
+            conn.peerCertFingerprint,
+          );
+          continue;
+        }
+        if (!offer.cancelled &&
+            !offer.completed &&
+            !offer.wsFallbackTried &&
+            conn.socket.readyState == WebSocket.open) {
+          offer.wsFallbackTried = true;
+          await _streamFileOverWebSocket(conn, offer);
+          return;
+        }
+        _outgoingOffers.remove(offer.transferId);
+        if (!offer.cancelled) {
+          onMessageUpdated?.call(
+            offer.peerId,
+            offer.messageId,
+            status: MessageStatus.failed,
+            speedBytesPerSec: 0,
+            errorMessage: '上传失败：$e',
+          );
+        }
+        return;
+      } finally {
+        if (abortReq != null) {
+          offer.activeCancels.remove(abortReq);
+        }
       }
-    } finally {
-      client.close(force: true);
     }
+  }
+
+  Future<bool> _waitForWsWindow(
+    String transferId,
+    _WsWindowState window,
+    int currentSeq,
+  ) async {
+    while ((currentSeq - window.ackedSeq) * _wsBinaryChunkSize >=
+        _wsWindowBytes) {
+      final completer = Completer<bool>();
+      window.waiter = completer;
+      final ok = await completer.future.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () {
+          if (identical(window.waiter, completer)) {
+            window.waiter = null;
+          }
+          return false;
+        },
+      );
+      if (!ok) return false;
+    }
+    return true;
   }
 
   Future<bool> _waitForWsAck(String transferId) {
@@ -2274,7 +3255,7 @@ class TransferEngine {
     final completer = Completer<bool>();
     _pendingWsChunkAcks[transferId] = completer;
     return completer.future.timeout(
-      const Duration(seconds: 10),
+      const Duration(seconds: 15),
       onTimeout: () {
         if (_pendingWsChunkAcks[transferId] == completer) {
           _pendingWsChunkAcks.remove(transferId);
@@ -2301,6 +3282,7 @@ class TransferEngine {
     }
 
     final actualSize = await file.length();
+    final useBinary = conn.capabilities.contains('ws_binary_v2');
     onMessageUpdated?.call(
       offer.peerId,
       offer.messageId,
@@ -2316,44 +3298,89 @@ class TransferEngine {
       onEmit: onMessageUpdated,
     );
     var seq = 0;
+    _WsWindowState? window;
 
     try {
-      conn.sendJson({
-        'type': 'file_ws_start',
-        'transferId': offer.transferId,
-        'messageId': offer.messageId,
-        'fileSize': actualSize,
-      });
+      if (useBinary) {
+        final streamId = ++_nextWsStreamId;
+        window = _WsWindowState();
+        _wsWindowStates[offer.transferId] = window;
+        conn.sendJson({
+          'type': 'file_ws_start',
+          'transferId': offer.transferId,
+          'messageId': offer.messageId,
+          'fileSize': actualSize,
+          'binary': true,
+          'streamId': streamId,
+        });
 
-      await for (final chunk in file.openRead()) {
-        var offset = 0;
-        while (offset < chunk.length) {
+        await for (final chunk in _openChunkedFileStream(
+          file,
+          chunkSize: _wsBinaryChunkSize,
+          isCancelled: () => offer.cancelled,
+        )) {
           if (offer.cancelled || conn.socket.readyState != WebSocket.open) {
             throw const HttpException('Transfer cancelled or disconnected');
           }
-          final end = (offset + _wsFileChunkSize <= chunk.length)
-              ? offset + _wsFileChunkSize
-              : chunk.length;
-          final slice = chunk.sublist(offset, end);
-          offset = end;
           seq++;
-          final needAck = (seq % _wsAckInterval == 0);
-          final ackFuture = needAck ? _waitForWsAck(offer.transferId) : null;
-          conn.sendJson({
-            'type': 'file_ws_chunk',
-            'transferId': offer.transferId,
-            'seq': seq,
-            'data': base64Encode(slice),
-            'needAck': needAck,
-          });
-          reporter.add(slice.length);
-          if (ackFuture != null && !await ackFuture) {
-            throw const HttpException('接收确认超时');
+          final needAck = (seq % _wsBinaryAckEveryChunks == 0);
+          final flags = needAck ? 0x01 : 0x00;
+          final frame = Uint8List(_wsBinaryHeaderBytes + chunk.length);
+          frame[0] = _wsBinaryMagic0;
+          frame[1] = _wsBinaryMagic1;
+          frame[2] = _wsBinaryVersion;
+          frame[3] = flags;
+          final header = ByteData.sublistView(frame, 0, _wsBinaryHeaderBytes);
+          header.setUint32(4, streamId, Endian.big);
+          header.setUint32(8, seq, Endian.big);
+          frame.setRange(_wsBinaryHeaderBytes, frame.length, chunk);
+          conn.socket.add(frame);
+          reporter.add(chunk.length);
+
+          if ((seq - window.ackedSeq) * _wsBinaryChunkSize >= _wsWindowBytes) {
+            if (!await _waitForWsWindow(offer.transferId, window, seq)) {
+              throw const HttpException('接收确认超时');
+            }
+          }
+        }
+      } else {
+        conn.sendJson({
+          'type': 'file_ws_start',
+          'transferId': offer.transferId,
+          'messageId': offer.messageId,
+          'fileSize': actualSize,
+        });
+
+        await for (final chunk in file.openRead()) {
+          var offset = 0;
+          while (offset < chunk.length) {
+            if (offer.cancelled || conn.socket.readyState != WebSocket.open) {
+              throw const HttpException('Transfer cancelled or disconnected');
+            }
+            final end = (offset + _wsFileChunkSize <= chunk.length)
+                ? offset + _wsFileChunkSize
+                : chunk.length;
+            final slice = chunk.sublist(offset, end);
+            offset = end;
+            seq++;
+            final needAck = (seq % _wsAckInterval == 0);
+            final ackFuture = needAck ? _waitForWsAck(offer.transferId) : null;
+            conn.sendJson({
+              'type': 'file_ws_chunk',
+              'transferId': offer.transferId,
+              'seq': seq,
+              'data': base64Encode(slice),
+              'needAck': needAck,
+            });
+            reporter.add(slice.length);
+            if (ackFuture != null && !await ackFuture) {
+              throw const HttpException('接收确认超时');
+            }
           }
         }
       }
-      final sent = reporter.bytes;
 
+      final sent = reporter.bytes;
       if (offer.cancelled || conn.socket.readyState != WebSocket.open) {
         throw const HttpException('Transfer cancelled or disconnected');
       }
@@ -2399,6 +3426,8 @@ class TransferEngine {
           errorMessage: '发送失败：$e',
         );
       }
+    } finally {
+      _wsWindowStates.remove(offer.transferId)?.fail();
     }
   }
 

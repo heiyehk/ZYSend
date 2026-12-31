@@ -744,65 +744,82 @@ class _ChatPaneState extends State<ChatPane> {
                     ),
                   ),
                 )
-              : ListView.builder(
-                  controller: _scrollController,
-                  reverse: true,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 14,
-                  ),
-                  itemCount: messages.length + (paged.hasMore ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    if (index == messages.length) {
-                      final remaining = paged.totalCount - messages.length;
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Center(
-                          child: TextButton.icon(
-                            onPressed: () {
-                              setState(() => _visibleLimit += _pageSize);
-                            },
-                            icon: const Icon(Icons.history_rounded, size: 16),
-                            label: Text(l10n.loadOlderMessages(remaining)),
-                          ),
-                        ),
-                      );
-                    }
-                    final msg = messages[messages.length - 1 - index];
-                    final showGroupBadge =
-                        activeGroupId == null && msg.hasGroup;
-                    final badgeLabel = showGroupBadge
-                        ? widget.controller.groupDisplayNameFor(
-                            msg.peerId,
-                            msg.groupId,
-                            fallbackName: msg.groupName,
-                          )
-                        : null;
-                    final onTapGroup = showGroupBadge
-                        ? () => widget.controller
-                            .enterMessageGroup(msg.peerId, msg.groupId!)
-                        : null;
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: msg.isRecalled
-                          ? _RecalledNotice(
-                              text: msg.isOutgoing
-                                  ? l10n.recalledBySelf
-                                  : l10n.recalledByPeer,
-                            )
-                          : (msg.type == MessageType.text
-                              ? _TextBubble(
-                                  message: msg,
-                                  controller: widget.controller,
-                                  groupBadgeLabel: badgeLabel,
-                                  onTapGroup: onTapGroup,
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final listInnerWidth =
+                        math.max(0.0, constraints.maxWidth - 32.0);
+                    final isDesktopWidth =
+                        MediaQuery.sizeOf(context).width >= 720;
+                    final rawDesktopMax =
+                        math.min(listInnerWidth * 0.80, 1040.0);
+                    final textBubbleMaxWidth = isDesktopWidth
+                        ? (listInnerWidth >= 260.0
+                            ? math.max(260.0, rawDesktopMax)
+                            : listInnerWidth)
+                        : 300.0;
+                    return ListView.builder(
+                      controller: _scrollController,
+                      reverse: true,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 14,
+                      ),
+                      itemCount: messages.length + (paged.hasMore ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        if (index == messages.length) {
+                          final remaining = paged.totalCount - messages.length;
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Center(
+                              child: TextButton.icon(
+                                onPressed: () {
+                                  setState(() => _visibleLimit += _pageSize);
+                                },
+                                icon:
+                                    const Icon(Icons.history_rounded, size: 16),
+                                label: Text(l10n.loadOlderMessages(remaining)),
+                              ),
+                            ),
+                          );
+                        }
+                        final msg = messages[messages.length - 1 - index];
+                        final showGroupBadge =
+                            activeGroupId == null && msg.hasGroup;
+                        final badgeLabel = showGroupBadge
+                            ? widget.controller.groupDisplayNameFor(
+                                msg.peerId,
+                                msg.groupId,
+                                fallbackName: msg.groupName,
+                              )
+                            : null;
+                        final onTapGroup = showGroupBadge
+                            ? () => widget.controller
+                                .enterMessageGroup(msg.peerId, msg.groupId!)
+                            : null;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: msg.isRecalled
+                              ? _RecalledNotice(
+                                  text: msg.isOutgoing
+                                      ? l10n.recalledBySelf
+                                      : l10n.recalledByPeer,
                                 )
-                              : _FileTransferCard(
-                                  message: msg,
-                                  controller: widget.controller,
-                                  groupBadgeLabel: badgeLabel,
-                                  onTapGroup: onTapGroup,
-                                )),
+                              : (msg.type == MessageType.text
+                                  ? _TextBubble(
+                                      message: msg,
+                                      controller: widget.controller,
+                                      groupBadgeLabel: badgeLabel,
+                                      onTapGroup: onTapGroup,
+                                      maxWidth: textBubbleMaxWidth,
+                                    )
+                                  : _FileTransferCard(
+                                      message: msg,
+                                      controller: widget.controller,
+                                      groupBadgeLabel: badgeLabel,
+                                      onTapGroup: onTapGroup,
+                                    )),
+                        );
+                      },
                     );
                   },
                 ),
@@ -1841,12 +1858,14 @@ class _TextBubble extends StatelessWidget {
     required this.controller,
     this.groupBadgeLabel,
     this.onTapGroup,
+    this.maxWidth,
   });
 
   final ChatMessage message;
   final AppController controller;
   final String? groupBadgeLabel;
   final VoidCallback? onTapGroup;
+  final double? maxWidth;
 
   Future<void> _showTextContextMenu(
     BuildContext context,
@@ -1925,7 +1944,8 @@ class _TextBubble extends StatelessWidget {
       alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width >= 760 ? 520 : 300,
+          maxWidth:
+              maxWidth ?? (MediaQuery.sizeOf(context).width >= 760 ? 520 : 300),
         ),
         child: GestureDetector(
           behavior: HitTestBehavior.translucent,

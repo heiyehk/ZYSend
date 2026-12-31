@@ -217,10 +217,13 @@ HttpClient createPinnedHttpClient({
   String? expectedFingerprint,
   void Function(String fingerprint)? onCertificateSeen,
   Duration connectionTimeout = const Duration(seconds: 5),
+  int maxConnectionsPerHost = 6,
 }) {
   final client = HttpClient()
     ..connectionTimeout = connectionTimeout
     ..idleTimeout = const Duration(seconds: 15)
+    ..autoUncompress = false
+    ..maxConnectionsPerHost = maxConnectionsPerHost
     ..findProxy = (Uri _) => 'DIRECT';
   final normalizedExpected = expectedFingerprint?.toUpperCase();
   client.badCertificateCallback =

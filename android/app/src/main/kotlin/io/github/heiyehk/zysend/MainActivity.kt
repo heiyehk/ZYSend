@@ -44,7 +44,7 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_PICK_FILES = 9401
         private const val REQUEST_INSTALL_PACKAGES_PERMISSION = 9402
         private const val REQUEST_NOTIFICATION_PERMISSION = 9403
-        private const val BUFFER_SIZE = 64 * 1024
+        private const val BUFFER_SIZE = 512 * 1024
 
         const val CHANNEL_REQUESTS = "zysend_requests"
         const val CHANNEL_PROGRESS = "zysend_progress"

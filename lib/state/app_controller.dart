@@ -145,7 +145,7 @@ class AppController extends ChangeNotifier {
     });
   }
 
-  static const String appVersion = '0.0.8';
+  static const String appVersion = '0.0.9';
   static const int defaultMessagePageSize = 30;
 
   final PlatformBridge platformBridge;
@@ -2610,6 +2610,7 @@ class AppController extends ChangeNotifier {
     final groupMeta = _resolveSendGroup(freshPeer.id, groupId);
     final offline = _isPeerOfflineForSend(freshPeer);
     final engine = _engine;
+    final pendingOnline = <({ChatMessage message, PickedLocalFile file})>[];
     for (final file in files) {
       final base = engine?.createOutgoingFileMessage(
             freshPeer,
@@ -2639,12 +2640,32 @@ class AppController extends ChangeNotifier {
           errorMessage: l10n.networkNotStarted,
         );
       } else {
-        await engine.sendFileMessage(freshPeer, message, file);
+        pendingOnline.add((message: message, file: file));
       }
     }
     if (offline) {
       _syncWaitingReconnectTimer();
       _emitToast(l10n.queuedUntilOnlineToast(freshPeer.displayName));
+      return;
+    }
+    if (pendingOnline.isNotEmpty && engine != null) {
+      const maxConcurrent = 3;
+      final workerCount = pendingOnline.length < maxConcurrent
+          ? pendingOnline.length
+          : maxConcurrent;
+      var nextIndex = 0;
+      Future<void> runWorker() async {
+        while (true) {
+          final current = nextIndex++;
+          if (current >= pendingOnline.length) return;
+          final job = pendingOnline[current];
+          await engine.sendFileMessage(freshPeer, job.message, job.file);
+        }
+      }
+
+      await Future.wait(
+        List<Future<void>>.generate(workerCount, (_) => runWorker()),
+      );
     }
   }
 

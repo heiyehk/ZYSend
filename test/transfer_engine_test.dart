@@ -783,7 +783,7 @@ void main() {
       alias: 'Sender-A',
       platform: DevicePlatform.windows,
       port: 0,
-      version: '0.0.8',
+      version: '0.0.9',
       localIps: const ['127.0.0.1'],
       certFingerprint: certA.fingerprint,
     );
@@ -798,7 +798,7 @@ void main() {
         alias: 'Receiver-B',
         platform: DevicePlatform.android,
         port: 0,
-        version: '0.0.8',
+        version: '0.0.9',
         localIps: const ['127.0.0.1'],
         certFingerprint: certB.fingerprint,
       ),
@@ -923,6 +923,1139 @@ void main() {
       expect(httpMsg.groupId, 'grp-http');
       expect(httpMsg.groupName, '离线兜底组');
       expect(receivedTexts.length, 3);
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test('parallel HTTP Range download transfers large file accurately',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_range_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final srcFile = File(p.join(tempRoot.path, 'large_range.bin'));
+    final rng = Random(42);
+    final payload = List<int>.generate(1200 * 1024, (_) => rng.nextInt(256));
+    await srcFile.writeAsBytes(payload);
+
+    final aOffer = Completer<ChatMessage>();
+    final aDone = Completer<String>();
+    final bSenderDone = Completer<void>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Receiver-A');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Sender-B');
+
+    final engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'rng-a',
+        alias: 'Receiver-A',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onIncomingMessage: (msg) {
+        if (msg.isFileLike && !aOffer.isCompleted) aOffer.complete(msg);
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.completed &&
+            localPath != null &&
+            !aDone.isCompleted) {
+          aDone.complete(localPath);
+        }
+      },
+    )..debugParallelRangeMinSize = 256 * 1024;
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'rng-b',
+        alias: 'Sender-B',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.completed && !bSenderDone.isCompleted) {
+          bSenderDone.complete();
+        }
+      },
+    );
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+      // A initiates outbound socket so A pulls via parallel HTTP Range GET.
+      final peerB = await engineA.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+      );
+      expect(peerB, isNotNull);
+
+      final picked = PickedLocalFile(
+        path: srcFile.path,
+        name: 'large_range.bin',
+        size: payload.length,
+        mimeType: 'application/octet-stream',
+      );
+      final peerA = PeerDevice(
+        id: 'rng-a',
+        alias: 'Receiver-A',
+        platform: DevicePlatform.windows,
+        ip: '127.0.0.1',
+        port: engineA.boundPort,
+        discoverySource: DiscoverySource.inbound,
+        isOnline: true,
+        isConnected: true,
+        isPinned: false,
+        lastSeen: DateTime.now(),
+        certFingerprint: certA.fingerprint,
+      );
+      final offerMsg = engineB.createOutgoingFileMessage(peerA, picked);
+      expect(await engineB.sendFileMessage(peerA, offerMsg, picked), isTrue);
+
+      final recvOffer =
+          await aOffer.future.timeout(const Duration(seconds: 5));
+      await engineA.acceptFile(recvOffer);
+      final savedPath =
+          await aDone.future.timeout(const Duration(seconds: 15));
+      await bSenderDone.future.timeout(const Duration(seconds: 15));
+      expect(await File(savedPath).readAsBytes(), equals(payload));
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test('binary WebSocket sliding-window fallback transfers large files both ways',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_wsbin_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final srcA = File(p.join(tempRoot.path, 'ws_a.bin'));
+    final srcB = File(p.join(tempRoot.path, 'ws_b.bin'));
+    final rng = Random(99);
+    final payloadA = List<int>.generate(1100 * 1024, (_) => rng.nextInt(256));
+    final payloadB = List<int>.generate(950 * 1024, (_) => rng.nextInt(256));
+    await srcA.writeAsBytes(payloadA);
+    await srcB.writeAsBytes(payloadB);
+
+    final bOffer = Completer<ChatMessage>();
+    final bDone = Completer<String>();
+    final aOffer = Completer<ChatMessage>();
+    final aDone = Completer<String>();
+    final aPeerReady = Completer<PeerDevice>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'WS-A');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'WS-B');
+
+    final engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'wsbin-a',
+        alias: 'WS-A',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onIncomingMessage: (msg) {
+        if (msg.isFileLike && !aOffer.isCompleted) aOffer.complete(msg);
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.completed &&
+            localPath != null &&
+            !aDone.isCompleted) {
+          aDone.complete(localPath);
+        }
+      },
+    )..debugForceWsFileFallback = true;
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'wsbin-b',
+        alias: 'WS-B',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+      onPeerConnected: (peer, {required isInbound}) {
+        if (isInbound && !aPeerReady.isCompleted) aPeerReady.complete(peer);
+      },
+      onIncomingMessage: (msg) {
+        if (msg.isFileLike && !bOffer.isCompleted) bOffer.complete(msg);
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.completed &&
+            localPath != null &&
+            !bDone.isCompleted) {
+          bDone.complete(localPath);
+        }
+      },
+    )..debugForceWsFileFallback = true;
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+      final peerB = await engineA.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+      );
+      expect(peerB, isNotNull);
+      final peerA = await aPeerReady.future.timeout(const Duration(seconds: 5));
+
+      final pickedA = PickedLocalFile(
+        path: srcA.path,
+        name: 'ws_a.bin',
+        size: payloadA.length,
+        mimeType: 'application/octet-stream',
+      );
+      final offerA = engineA.createOutgoingFileMessage(peerB!, pickedA);
+      expect(await engineA.sendFileMessage(peerB, offerA, pickedA), isTrue);
+      await engineB.acceptFile(
+        await bOffer.future.timeout(const Duration(seconds: 5)),
+      );
+      final savedB = await bDone.future.timeout(const Duration(seconds: 15));
+      expect(await File(savedB).readAsBytes(), equals(payloadA));
+
+      final pickedB = PickedLocalFile(
+        path: srcB.path,
+        name: 'ws_b.bin',
+        size: payloadB.length,
+        mimeType: 'application/octet-stream',
+      );
+      final offerB = engineB.createOutgoingFileMessage(peerA, pickedB);
+      expect(await engineB.sendFileMessage(peerA, offerB, pickedB), isTrue);
+      await engineA.acceptFile(
+        await aOffer.future.timeout(const Duration(seconds: 5)),
+      );
+      final savedA = await aDone.future.timeout(const Duration(seconds: 15));
+      expect(await File(savedA).readAsBytes(), equals(payloadB));
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test('legacy peer without capabilities falls back cleanly to single HTTP and base64 WS',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_legacy_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final srcHttp = File(p.join(tempRoot.path, 'legacy_http.bin'));
+    final srcWs = File(p.join(tempRoot.path, 'legacy_ws.bin'));
+    final rng = Random(7);
+    final payloadHttp = List<int>.generate(300 * 1024, (_) => rng.nextInt(256));
+    final payloadWs = List<int>.generate(160 * 1024, (_) => rng.nextInt(256));
+    await srcHttp.writeAsBytes(payloadHttp);
+    await srcWs.writeAsBytes(payloadWs);
+
+    final aOffers = <ChatMessage>[];
+    final aDoneById = <String, String>{};
+    final doneCompleter = Completer<void>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Modern-A');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Legacy-B');
+
+    final engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'leg-a',
+        alias: 'Modern-A',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onIncomingMessage: (msg) {
+        if (msg.isFileLike) {
+          aOffers.add(msg);
+        }
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.completed && localPath != null) {
+          aDoneById[messageId] = localPath;
+          if (aDoneById.length == 2 && !doneCompleter.isCompleted) {
+            doneCompleter.complete();
+          }
+        }
+      },
+    )..debugParallelRangeMinSize = 64 * 1024;
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'leg-b',
+        alias: 'Legacy-B',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.7',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+    )..debugDisableCapabilities = true;
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+      final peerB = await engineA.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+      );
+      expect(peerB, isNotNull);
+
+      final peerA = PeerDevice(
+        id: 'leg-a',
+        alias: 'Modern-A',
+        platform: DevicePlatform.windows,
+        ip: '127.0.0.1',
+        port: engineA.boundPort,
+        discoverySource: DiscoverySource.inbound,
+        isOnline: true,
+        isConnected: true,
+        isPinned: false,
+        lastSeen: DateTime.now(),
+        certFingerprint: certA.fingerprint,
+      );
+
+      final pickedHttp = PickedLocalFile(
+        path: srcHttp.path,
+        name: 'legacy_http.bin',
+        size: payloadHttp.length,
+        mimeType: 'application/octet-stream',
+      );
+      final offerHttp = engineB.createOutgoingFileMessage(peerA, pickedHttp);
+      expect(await engineB.sendFileMessage(peerA, offerHttp, pickedHttp), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await engineA.acceptFile(aOffers.firstWhere((m) => m.id == offerHttp.id));
+
+      engineA.debugForceWsFileFallback = true;
+      final pickedWs = PickedLocalFile(
+        path: srcWs.path,
+        name: 'legacy_ws.bin',
+        size: payloadWs.length,
+        mimeType: 'application/octet-stream',
+      );
+      final offerWs = engineB.createOutgoingFileMessage(peerA, pickedWs);
+      expect(await engineB.sendFileMessage(peerA, offerWs, pickedWs), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await engineA.acceptFile(aOffers.firstWhere((m) => m.id == offerWs.id));
+
+      await doneCompleter.future.timeout(const Duration(seconds: 15));
+      expect(
+        await File(aDoneById[offerHttp.id]!).readAsBytes(),
+        equals(payloadHttp),
+      );
+      expect(
+        await File(aDoneById[offerWs.id]!).readAsBytes(),
+        equals(payloadWs),
+      );
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test('pooled HTTP handles concurrent multi-file batch and isolated cancellation',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_pool_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final rng = Random(2026);
+    final files = <File>[];
+    final payloads = <String, List<int>>{};
+    for (var i = 0; i < 6; i++) {
+      final f = File(p.join(tempRoot.path, 'batch_$i.bin'));
+      final data = List<int>.generate(128 * 1024, (_) => rng.nextInt(256));
+      await f.writeAsBytes(data);
+      files.add(f);
+      payloads['batch_$i.bin'] = data;
+    }
+
+    final aDoneByName = <String, String>{};
+    final doneCompleter = Completer<void>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Pool-A');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Pool-B');
+
+    late TransferEngine engineA;
+    engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'pool-a',
+        alias: 'Pool-A',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onIncomingMessage: (msg) {
+        if (!msg.isFileLike) return;
+        if (msg.fileName == 'batch_0.bin') {
+          engineA.cancelTransfer(msg);
+        } else {
+          unawaited(engineA.acceptFile(msg));
+        }
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.completed && localPath != null) {
+          aDoneByName[p.basename(localPath)] = localPath;
+          if (aDoneByName.length == 5 && !doneCompleter.isCompleted) {
+            doneCompleter.complete();
+          }
+        }
+      },
+    );
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'pool-b',
+        alias: 'Pool-B',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+    );
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+      final peerB = await engineA.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+      );
+      expect(peerB, isNotNull);
+
+      final peerA = PeerDevice(
+        id: 'pool-a',
+        alias: 'Pool-A',
+        platform: DevicePlatform.windows,
+        ip: '127.0.0.1',
+        port: engineA.boundPort,
+        discoverySource: DiscoverySource.inbound,
+        isOnline: true,
+        isConnected: true,
+        isPinned: false,
+        lastSeen: DateTime.now(),
+        certFingerprint: certA.fingerprint,
+      );
+
+      await Future.wait(
+        files.map((f) async {
+          final name = p.basename(f.path);
+          final picked = PickedLocalFile(
+            path: f.path,
+            name: name,
+            size: await f.length(),
+            mimeType: 'application/octet-stream',
+          );
+          final offer = engineB.createOutgoingFileMessage(peerA, picked);
+          expect(await engineB.sendFileMessage(peerA, offer, picked), isTrue);
+        }),
+      );
+
+      await doneCompleter.future.timeout(const Duration(seconds: 15));
+      expect(aDoneByName.containsKey('batch_0.bin'), isFalse);
+      for (var i = 1; i < 6; i++) {
+        final name = 'batch_$i.bin';
+        expect(aDoneByName.containsKey(name), isTrue);
+        expect(
+          await File(aDoneByName[name]!).readAsBytes(),
+          equals(payloads[name]),
+        );
+      }
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test(
+      'parallel Range falls back to single HTTP when source file grows or shrinks',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_resize_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final growFile = File(p.join(tempRoot.path, 'grow.bin'));
+    final shrinkFile = File(p.join(tempRoot.path, 'shrink.bin'));
+    final rng = Random(314);
+    final initialBytes = List<int>.generate(600 * 1024, (_) => rng.nextInt(256));
+    final extraBytes = List<int>.generate(100 * 1024, (_) => rng.nextInt(256));
+    final grownBytes = [...initialBytes, ...extraBytes];
+    final shrunkBytes = initialBytes.sublist(0, 300 * 1024);
+    await growFile.writeAsBytes(initialBytes);
+    await shrinkFile.writeAsBytes(initialBytes);
+
+    final offersByName = <String, ChatMessage>{};
+    final offerCompleters = <String, Completer<ChatMessage>>{
+      'grow.bin': Completer<ChatMessage>(),
+      'shrink.bin': Completer<ChatMessage>(),
+    };
+    final doneByName = <String, Completer<String>>{
+      'grow.bin': Completer<String>(),
+      'shrink.bin': Completer<String>(),
+    };
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Resize-A');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Resize-B');
+
+    final engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'rsz-a',
+        alias: 'Resize-A',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onIncomingMessage: (msg) {
+        if (!msg.isFileLike) return;
+        final name = msg.fileName ?? '';
+        offersByName[name] = msg;
+        final c = offerCompleters[name];
+        if (c != null && !c.isCompleted) c.complete(msg);
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.completed && localPath != null) {
+          for (final entry in offersByName.entries) {
+            if (entry.value.id == messageId) {
+              final c = doneByName[entry.key];
+              if (c != null && !c.isCompleted) c.complete(localPath);
+            }
+          }
+        }
+      },
+    )..debugParallelRangeMinSize = 256 * 1024;
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'rsz-b',
+        alias: 'Resize-B',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+    );
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+      expect(
+        await engineA.connectToPeer(
+          '127.0.0.1',
+          portB,
+          expectedFingerprint: certB.fingerprint,
+        ),
+        isNotNull,
+      );
+      final peerA = PeerDevice(
+        id: 'rsz-a',
+        alias: 'Resize-A',
+        platform: DevicePlatform.windows,
+        ip: '127.0.0.1',
+        port: engineA.boundPort,
+        discoverySource: DiscoverySource.inbound,
+        isOnline: true,
+        isConnected: true,
+        isPinned: false,
+        lastSeen: DateTime.now(),
+        certFingerprint: certA.fingerprint,
+      );
+
+      final growPicked = PickedLocalFile(
+        path: growFile.path,
+        name: 'grow.bin',
+        size: initialBytes.length,
+        mimeType: 'application/octet-stream',
+      );
+      final growMsg = engineB.createOutgoingFileMessage(peerA, growPicked);
+      expect(await engineB.sendFileMessage(peerA, growMsg, growPicked), isTrue);
+      final recvGrow =
+          await offerCompleters['grow.bin']!.future.timeout(const Duration(seconds: 5));
+      await growFile.writeAsBytes(grownBytes);
+      await engineA.acceptFile(recvGrow);
+      final savedGrow =
+          await doneByName['grow.bin']!.future.timeout(const Duration(seconds: 15));
+      expect(await File(savedGrow).readAsBytes(), equals(grownBytes));
+
+      final shrinkPicked = PickedLocalFile(
+        path: shrinkFile.path,
+        name: 'shrink.bin',
+        size: initialBytes.length,
+        mimeType: 'application/octet-stream',
+      );
+      final shrinkMsg = engineB.createOutgoingFileMessage(peerA, shrinkPicked);
+      expect(
+        await engineB.sendFileMessage(peerA, shrinkMsg, shrinkPicked),
+        isTrue,
+      );
+      final recvShrink = await offerCompleters['shrink.bin']!
+          .future
+          .timeout(const Duration(seconds: 5));
+      await shrinkFile.writeAsBytes(shrunkBytes);
+      await engineA.acceptFile(recvShrink);
+      final savedShrink = await doneByName['shrink.bin']!
+          .future
+          .timeout(const Duration(seconds: 15));
+      expect(await File(savedShrink).readAsBytes(), equals(shrunkBytes));
+
+      final leftoverParts = saveDirA
+          .listSync()
+          .where((e) => e.path.endsWith('.part'))
+          .toList();
+      expect(leftoverParts, isEmpty);
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test(
+      'parallel Range mid-transfer failure marks sender failed and cleans part file',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_rfail_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final srcFile = File(p.join(tempRoot.path, 'fail_range.bin'));
+    final payload = List<int>.filled(1024 * 1024, 0x5A);
+    await srcFile.writeAsBytes(payload);
+
+    final aOffer = Completer<ChatMessage>();
+    final aFailed = Completer<void>();
+    final bFailed = Completer<void>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Fail-A');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Fail-B');
+
+    final engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'rf-a',
+        alias: 'Fail-A',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onIncomingMessage: (msg) {
+        if (msg.isFileLike && !aOffer.isCompleted) aOffer.complete(msg);
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.failed && !aFailed.isCompleted) {
+          aFailed.complete();
+        }
+      },
+    )
+      ..debugParallelRangeMinSize = 256 * 1024
+      ..debugAbortRangeAfterBytes = 64 * 1024;
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'rf-b',
+        alias: 'Fail-B',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (status == MessageStatus.failed && !bFailed.isCompleted) {
+          bFailed.complete();
+        }
+      },
+    );
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+      expect(
+        await engineA.connectToPeer(
+          '127.0.0.1',
+          portB,
+          expectedFingerprint: certB.fingerprint,
+        ),
+        isNotNull,
+      );
+      final peerA = PeerDevice(
+        id: 'rf-a',
+        alias: 'Fail-A',
+        platform: DevicePlatform.windows,
+        ip: '127.0.0.1',
+        port: engineA.boundPort,
+        discoverySource: DiscoverySource.inbound,
+        isOnline: true,
+        isConnected: true,
+        isPinned: false,
+        lastSeen: DateTime.now(),
+        certFingerprint: certA.fingerprint,
+      );
+      final picked = PickedLocalFile(
+        path: srcFile.path,
+        name: 'fail_range.bin',
+        size: payload.length,
+        mimeType: 'application/octet-stream',
+      );
+      final offer = engineB.createOutgoingFileMessage(peerA, picked);
+      expect(await engineB.sendFileMessage(peerA, offer, picked), isTrue);
+      await engineA.acceptFile(
+        await aOffer.future.timeout(const Duration(seconds: 5)),
+      );
+      await aFailed.future.timeout(const Duration(seconds: 10));
+      await bFailed.future.timeout(const Duration(seconds: 10));
+
+      final leftoverParts = saveDirA
+          .listSync()
+          .where((e) => e.path.endsWith('.part'))
+          .toList();
+      expect(leftoverParts, isEmpty);
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test(
+      'in-flight pooled HTTP transfer cancellation does not affect sibling transfer',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_cancel_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final bigFile = File(p.join(tempRoot.path, 'big_cancel.bin'));
+    final smallFile = File(p.join(tempRoot.path, 'sibling_ok.bin'));
+    final chunk = List<int>.generate(1024 * 1024, (i) => i % 251);
+    final bigSink = bigFile.openWrite();
+    for (var i = 0; i < 32; i++) {
+      bigSink.add(chunk);
+    }
+    await bigSink.close();
+    final rng = Random(1337);
+    final smallPayload = List<int>.generate(256 * 1024, (_) => rng.nextInt(256));
+    await smallFile.writeAsBytes(smallPayload);
+
+    final offersByName = <String, ChatMessage>{};
+    final offerCompleters = <String, Completer<ChatMessage>>{
+      'big_cancel.bin': Completer<ChatMessage>(),
+      'sibling_ok.bin': Completer<ChatMessage>(),
+    };
+    final aBigCancelled = Completer<void>();
+    final bBigCancelled = Completer<void>();
+    final bBigStarted = Completer<void>();
+    final aSmallDone = Completer<String>();
+    String? bigMsgId;
+    String? smallMsgId;
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Cancel-A');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Cancel-B');
+
+    late TransferEngine engineA;
+    engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'cnl-a',
+        alias: 'Cancel-A',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onIncomingMessage: (msg) {
+        if (!msg.isFileLike) return;
+        final name = msg.fileName ?? '';
+        offersByName[name] = msg;
+        final c = offerCompleters[name];
+        if (c != null && !c.isCompleted) c.complete(msg);
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (messageId == bigMsgId &&
+            status == MessageStatus.cancelled &&
+            !aBigCancelled.isCompleted) {
+          aBigCancelled.complete();
+        }
+        if (messageId == smallMsgId &&
+            status == MessageStatus.completed &&
+            localPath != null &&
+            !aSmallDone.isCompleted) {
+          aSmallDone.complete(localPath);
+        }
+      },
+    )..debugParallelRangeMinSize = 256 * 1024;
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'cnl-b',
+        alias: 'Cancel-B',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+      }) {
+        if (messageId == bigMsgId &&
+            status == MessageStatus.transferring &&
+            !bBigStarted.isCompleted) {
+          bBigStarted.complete();
+        }
+        if (messageId == bigMsgId &&
+            status == MessageStatus.cancelled &&
+            !bBigCancelled.isCompleted) {
+          bBigCancelled.complete();
+        }
+      },
+    );
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+      expect(
+        await engineA.connectToPeer(
+          '127.0.0.1',
+          portB,
+          expectedFingerprint: certB.fingerprint,
+        ),
+        isNotNull,
+      );
+      final peerA = PeerDevice(
+        id: 'cnl-a',
+        alias: 'Cancel-A',
+        platform: DevicePlatform.windows,
+        ip: '127.0.0.1',
+        port: engineA.boundPort,
+        discoverySource: DiscoverySource.inbound,
+        isOnline: true,
+        isConnected: true,
+        isPinned: false,
+        lastSeen: DateTime.now(),
+        certFingerprint: certA.fingerprint,
+      );
+
+      final bigPicked = PickedLocalFile(
+        path: bigFile.path,
+        name: 'big_cancel.bin',
+        size: await bigFile.length(),
+        mimeType: 'application/octet-stream',
+      );
+      final smallPicked = PickedLocalFile(
+        path: smallFile.path,
+        name: 'sibling_ok.bin',
+        size: smallPayload.length,
+        mimeType: 'application/octet-stream',
+      );
+      final bigOffer = engineB.createOutgoingFileMessage(peerA, bigPicked);
+      final smallOffer = engineB.createOutgoingFileMessage(peerA, smallPicked);
+      bigMsgId = bigOffer.id;
+      smallMsgId = smallOffer.id;
+      expect(await engineB.sendFileMessage(peerA, bigOffer, bigPicked), isTrue);
+      expect(
+        await engineB.sendFileMessage(peerA, smallOffer, smallPicked),
+        isTrue,
+      );
+
+      final recvBig = await offerCompleters['big_cancel.bin']!
+          .future
+          .timeout(const Duration(seconds: 5));
+      final recvSmall = await offerCompleters['sibling_ok.bin']!
+          .future
+          .timeout(const Duration(seconds: 5));
+
+      await engineA.acceptFile(recvBig);
+      await engineA.acceptFile(recvSmall);
+      await bBigStarted.future.timeout(const Duration(seconds: 5));
+      engineA.cancelTransfer(recvBig);
+
+      await aBigCancelled.future.timeout(const Duration(seconds: 10));
+      await bBigCancelled.future.timeout(const Duration(seconds: 10));
+      final savedSmall =
+          await aSmallDone.future.timeout(const Duration(seconds: 15));
+      expect(await File(savedSmall).readAsBytes(), equals(smallPayload));
+
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final leftoverParts = saveDirA
+          .listSync()
+          .where((e) => e.path.endsWith('.part'))
+          .toList();
+      expect(leftoverParts, isEmpty);
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test('concurrent multi-file sendFileMessage recovers cleanly after dropped socket',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_reconn_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final files = <File>[];
+    for (var i = 0; i < 3; i++) {
+      final f = File(p.join(tempRoot.path, 'rec_$i.bin'));
+      await f.writeAsBytes(List<int>.filled(4096, i + 1));
+      files.add(f);
+    }
+
+    final receivedNames = <String>{};
+    final allOffersArrived = Completer<void>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Rec-A');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Rec-B');
+
+    final engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'rc-a',
+        alias: 'Rec-A',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+    );
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'rc-b',
+        alias: 'Rec-B',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.9',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+      onIncomingMessage: (msg) {
+        if (!msg.isFileLike) return;
+        receivedNames.add(msg.fileName ?? '');
+        if (receivedNames.length == 3 && !allOffersArrived.isCompleted) {
+          allOffersArrived.complete();
+        }
+      },
+    );
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+      final peerB = await engineA.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+      );
+      expect(peerB, isNotNull);
+
+      await engineB.debugForceCloseConnection(engineA.localInfo.id);
+
+      final results = await Future.wait(
+        files.map((f) async {
+          final picked = PickedLocalFile(
+            path: f.path,
+            name: p.basename(f.path),
+            size: await f.length(),
+            mimeType: 'application/octet-stream',
+          );
+          final offer = engineA.createOutgoingFileMessage(peerB!, picked);
+          return engineA.sendFileMessage(peerB, offer, picked);
+        }),
+      );
+      expect(results, everyElement(isTrue));
+      await allOffersArrived.future.timeout(const Duration(seconds: 10));
+      expect(receivedNames, equals({'rec_0.bin', 'rec_1.bin', 'rec_2.bin'}));
     } finally {
       await engineA.stop();
       await engineB.stop();

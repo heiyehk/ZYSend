@@ -848,7 +848,7 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
 
-    expect(find.text('ZYSend v0.0.8'), findsOneWidget);
+    expect(find.text('ZYSend v0.0.9'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('完全免费且开源 · 暂未上架任何应用商店'), findsOneWidget);
     expect(find.text('github.com/heiyehk/ZYSend'), findsOneWidget);
@@ -1948,6 +1948,94 @@ void main() {
     expect(find.text('添加附言，或直接点击发送'), findsOneWidget);
     expect(find.textContaining('Enter'), findsNothing);
     expect(tester.widget<FilledButton>(sendBtnFinder).onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'long text bubble expands on wide desktop while staying capped on mobile',
+      (tester) async {
+    const longText =
+        '优化ERP所有连接器同步功能，对于连接器接口参数，最好能够自动根据参数做好下拉框选择、数字类型最大最小校验，对于最近同步的消息只记录3次并允许缓存查看与一键清理。';
+    final peer = PeerDevice(
+      id: 'peer-wide-bubble',
+      alias: '桌面宽屏设备',
+      platform: DevicePlatform.windows,
+      ip: '192.168.1.21',
+      port: 53318,
+      discoverySource: DiscoverySource.crossSubnet,
+      isOnline: true,
+      isConnected: true,
+      isPinned: false,
+      lastSeen: DateTime(2026, 12, 31, 22, 15),
+    );
+    final tempDir = Directory.systemTemp.createTempSync('zysend_wide_');
+    addTearDown(() {
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final controller = AppController.forTesting(
+      platformBridge: PlatformBridge(appDataDirOverride: tempDir),
+      settings: const AppSettings(
+        deviceId: 'self-wide',
+        alias: 'Self',
+        port: 53318,
+        localeCode: 'zh',
+      ),
+      interfaces: const [],
+      peers: [peer],
+      conversations: {
+        peer.id: [
+          ChatMessage(
+            id: 'wide-m1',
+            peerId: peer.id,
+            direction: MessageDirection.incoming,
+            type: MessageType.text,
+            timestamp: DateTime(2026, 12, 31, 22, 15),
+            status: MessageStatus.delivered,
+            text: longText,
+          ),
+        ],
+      },
+    );
+
+    // Wide desktop (1920x1080): bubble widens well beyond the legacy 520px limit, capped at 1040px.
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    final desktopBubble = find
+        .ancestor(
+          of: find.text(longText),
+          matching: find.byType(ConstrainedBox),
+        )
+        .first;
+    final desktopWidth = tester.getSize(desktopBubble).width;
+    expect(desktopWidth > 800.0, isTrue);
+    expect(desktopWidth <= 1040.0, isTrue);
+    expect(tester.takeException(), isNull);
+
+    // Mobile (390x844): bubble remains capped at 300px without overflow.
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => controller.selectPeer(peer.id));
+    await tester.tap(find.text('桌面宽屏设备'));
+    await tester.pumpAndSettle();
+
+    final mobileBubble = find
+        .ancestor(
+          of: find.descendant(
+            of: find.byType(ListView).last,
+            matching: find.text(longText),
+          ),
+          matching: find.byType(ConstrainedBox),
+        )
+        .first;
+    final mobileWidth = tester.getSize(mobileBubble).width;
+    expect(mobileWidth <= 300.0, isTrue);
     expect(tester.takeException(), isNull);
   });
 }
