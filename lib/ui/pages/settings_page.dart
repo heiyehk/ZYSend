@@ -493,75 +493,99 @@ class _SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
-                  // Card 2: Windows Integration
-                  if (controller.platformBridge.isWindows) ...[
+                  // Card 2: Desktop Tray & Windows Integration
+                  if (controller.platformBridge.isDesktop) ...[
                     const SizedBox(height: 12),
                     Card(
                       child: Column(
                         children: [
                           SwitchListTile(
                             secondary: Icon(
-                              Icons.shortcut_rounded,
+                              Icons.web_asset_outlined,
                               size: 22,
                               color: colors.mutedText,
                             ),
-                            value: controller.windowsSendToEnabled,
-                            onChanged: (val) =>
-                                controller.setWindowsSendToEnabled(val),
-                            title: Text(l10n.sendToMenuTitle),
+                            value: controller.settings.minimizeToTrayOnClose,
+                            onChanged: (val) => controller.updateSettings(
+                              controller.settings
+                                  .copyWith(minimizeToTrayOnClose: val),
+                            ),
+                            title: Text(l10n.settingMinimizeToTray),
                             subtitle: Text(
-                              l10n.sendToMenuSubtitle,
+                              l10n.settingMinimizeToTraySubtitle,
                               style: TextStyle(
                                 fontSize: 13,
                                 color: colors.mutedText,
                               ),
                             ),
                           ),
-                          const Divider(),
-                          ListTile(
-                            leading: Icon(
-                              fwAllowed
-                                  ? Icons.verified_user_rounded
-                                  : Icons.gpp_maybe_outlined,
-                              color: fwAllowed
-                                  ? colors.onlineDot
-                                  : colors.crossSubnetFg,
-                            ),
-                            title: Text(l10n.firewallTitle),
-                            subtitle: Text(
-                              fwSubtitle,
-                              style: TextStyle(
-                                fontSize: 13,
+                          if (controller.platformBridge.isWindows) ...[
+                            const Divider(),
+                            SwitchListTile(
+                              secondary: Icon(
+                                Icons.shortcut_rounded,
+                                size: 22,
                                 color: colors.mutedText,
                               ),
+                              value: controller.windowsSendToEnabled,
+                              onChanged: (val) =>
+                                  controller.setWindowsSendToEnabled(val),
+                              title: Text(l10n.sendToMenuTitle),
+                              subtitle: Text(
+                                l10n.sendToMenuSubtitle,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: colors.mutedText,
+                                ),
+                              ),
                             ),
-                            trailing: fwAllowed
-                                ? IconButton(
-                                    tooltip: l10n.recheckFirewall,
-                                    onPressed: () =>
-                                        controller.refreshWindowsFirewallStatus(),
-                                    icon: const Icon(
-                                      Icons.refresh_rounded,
-                                      size: 20,
-                                    ),
-                                  )
-                                : FilledButton.tonal(
-                                    onPressed: controller.isConfiguringFirewall
-                                        ? null
-                                        : controller.allowWindowsFirewall,
-                                    child: controller.isConfiguringFirewall
-                                        ? const RepaintBoundary(
-                                            child: SizedBox(
-                                              width: 14,
-                                              height: 14,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
+                            const Divider(),
+                            ListTile(
+                              leading: Icon(
+                                fwAllowed
+                                    ? Icons.verified_user_rounded
+                                    : Icons.gpp_maybe_outlined,
+                                color: fwAllowed
+                                    ? colors.onlineDot
+                                    : colors.crossSubnetFg,
+                              ),
+                              title: Text(l10n.firewallTitle),
+                              subtitle: Text(
+                                fwSubtitle,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: colors.mutedText,
+                                ),
+                              ),
+                              trailing: fwAllowed
+                                  ? IconButton(
+                                      tooltip: l10n.recheckFirewall,
+                                      onPressed: () => controller
+                                          .refreshWindowsFirewallStatus(),
+                                      icon: const Icon(
+                                        Icons.refresh_rounded,
+                                        size: 20,
+                                      ),
+                                    )
+                                  : FilledButton.tonal(
+                                      onPressed: controller.isConfiguringFirewall
+                                          ? null
+                                          : controller.allowWindowsFirewall,
+                                      child: controller.isConfiguringFirewall
+                                          ? const RepaintBoundary(
+                                              child: SizedBox(
+                                                width: 14,
+                                                height: 14,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                ),
                                               ),
-                                            ),
-                                          )
-                                        : Text(l10n.allowOneClick),
-                                  ),
-                          ),
+                                            )
+                                          : Text(l10n.allowOneClick),
+                                    ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

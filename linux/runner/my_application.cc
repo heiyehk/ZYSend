@@ -24,6 +24,15 @@ struct _MyApplication {
   std::unordered_map<guint32, std::unordered_map<std::string, std::string>>*
       dbus_to_payload;
   FlValue* pending_action;
+  GtkStatusIcon* tray_icon;
+  GtkWidget* tray_menu;
+  GtkWidget* tray_show_item;
+  GtkWidget* tray_quit_item;
+  bool minimize_to_tray_on_close;
+  bool force_quit;
+  std::string* tray_tooltip;
+  std::string* tray_show_label;
+  std::string* tray_quit_label;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -300,6 +309,127 @@ static void cancel_linux_notification(MyApplication* self,
   }
 }
 
+static void notify_window_visibility(MyApplication* self, bool visible) {
+  if (self->platform_channel == nullptr) {
+    return;
+  }
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "visible", fl_value_new_bool(visible));
+  fl_method_channel_invoke_method(self->platform_channel,
+                                  "onWindowVisibilityChanged", args, nullptr,
+                                  nullptr, nullptr);
+}
+
+static void show_main_window_linux(MyApplication* self) {
+  if (self->main_window != nullptr) {
+    gtk_widget_show(GTK_WIDGET(self->main_window));
+    gtk_window_deiconify(self->main_window);
+    gtk_window_present(self->main_window);
+    notify_window_visibility(self, true);
+  }
+}
+
+static void on_tray_activate(GtkStatusIcon* /*status_icon*/,
+                             gpointer user_data) {
+  show_main_window_linux(MY_APPLICATION(user_data));
+}
+
+static void on_tray_show_clicked(GtkMenuItem* /*item*/, gpointer user_data) {
+  show_main_window_linux(MY_APPLICATION(user_data));
+}
+
+static void on_tray_quit_clicked(GtkMenuItem* /*item*/, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->force_quit = true;
+  if (self->main_window != nullptr) {
+    gtk_widget_destroy(GTK_WIDGET(self->main_window));
+    self->main_window = nullptr;
+  }
+  g_application_quit(G_APPLICATION(self));
+}
+
+static void on_tray_popup_menu(GtkStatusIcon* status_icon,
+                               guint button,
+                               guint activate_time,
+                               gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (self->tray_menu == nullptr) {
+    return;
+  }
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  gtk_menu_popup(GTK_MENU(self->tray_menu), nullptr, nullptr,
+                 gtk_status_icon_position_menu, status_icon, button,
+                 activate_time);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+}
+
+static gboolean on_main_window_delete_event(GtkWidget* widget,
+                                            GdkEvent* /*event*/,
+                                            gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (self->minimize_to_tray_on_close && !self->force_quit &&
+      self->tray_icon != nullptr) {
+    gtk_widget_hide(widget);
+    notify_window_visibility(self, false);
+    return TRUE;
+  }
+  return FALSE;
+}
+
+static void setup_linux_tray(MyApplication* self) {
+  if (self->tray_icon != nullptr) {
+    return;
+  }
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  GtkStatusIcon* icon = nullptr;
+  g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", nullptr);
+  if (exe_path != nullptr) {
+    g_autofree gchar* exe_dir = g_path_get_dirname(exe_path);
+    g_autofree gchar* icon_path = g_build_filename(
+        exe_dir, "data", "flutter_assets", "assets", "images",
+        "zysend_logo.png", nullptr);
+    GdkPixbuf* pixbuf =
+        gdk_pixbuf_new_from_file_at_scale(icon_path, 24, 24, TRUE, nullptr);
+    if (pixbuf != nullptr) {
+      icon = gtk_status_icon_new_from_pixbuf(pixbuf);
+      g_object_unref(pixbuf);
+    }
+  }
+  if (icon == nullptr) {
+    icon = gtk_status_icon_new_from_icon_name("zysend");
+  }
+  if (icon == nullptr) {
+    G_GNUC_END_IGNORE_DEPRECATIONS
+    return;
+  }
+  gtk_status_icon_set_tooltip_text(icon, self->tray_tooltip->c_str());
+  gtk_status_icon_set_visible(icon, TRUE);
+
+  GtkWidget* menu = gtk_menu_new();
+  GtkWidget* show_item =
+      gtk_menu_item_new_with_label(self->tray_show_label->c_str());
+  GtkWidget* sep = gtk_separator_menu_item_new();
+  GtkWidget* quit_item =
+      gtk_menu_item_new_with_label(self->tray_quit_label->c_str());
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), show_item);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), quit_item);
+  gtk_widget_show_all(menu);
+
+  g_signal_connect(show_item, "activate", G_CALLBACK(on_tray_show_clicked),
+                   self);
+  g_signal_connect(quit_item, "activate", G_CALLBACK(on_tray_quit_clicked),
+                   self);
+  g_signal_connect(icon, "activate", G_CALLBACK(on_tray_activate), self);
+  g_signal_connect(icon, "popup-menu", G_CALLBACK(on_tray_popup_menu), self);
+
+  self->tray_icon = icon;
+  self->tray_menu = menu;
+  self->tray_show_item = show_item;
+  self->tray_quit_item = quit_item;
+  G_GNUC_END_IGNORE_DEPRECATIONS
+}
+
 static void method_call_cb(FlMethodChannel* /*channel*/,
                            FlMethodCall* method_call,
                            gpointer user_data) {
@@ -340,8 +470,34 @@ static void method_call_cb(FlMethodChannel* /*channel*/,
     g_autoptr(FlValue) res = fl_value_new_bool(true);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(res));
   } else if (g_strcmp0(method, "bringToFront") == 0) {
-    if (self->main_window != nullptr) {
-      gtk_window_present(self->main_window);
+    show_main_window_linux(self);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(method, "configureTray") == 0) {
+    self->minimize_to_tray_on_close = lookup_fl_bool(
+        args, "minimizeToTrayOnClose", self->minimize_to_tray_on_close);
+    std::string tooltip =
+        lookup_fl_string(args, "tooltip", self->tray_tooltip->c_str());
+    std::string show_label =
+        lookup_fl_string(args, "showLabel", self->tray_show_label->c_str());
+    std::string quit_label =
+        lookup_fl_string(args, "quitLabel", self->tray_quit_label->c_str());
+    *self->tray_tooltip = tooltip;
+    *self->tray_show_label = show_label;
+    *self->tray_quit_label = quit_label;
+    setup_linux_tray(self);
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    if (self->tray_icon != nullptr) {
+      gtk_status_icon_set_tooltip_text(self->tray_icon,
+                                       self->tray_tooltip->c_str());
+    }
+    G_GNUC_END_IGNORE_DEPRECATIONS
+    if (self->tray_show_item != nullptr) {
+      gtk_menu_item_set_label(GTK_MENU_ITEM(self->tray_show_item),
+                              self->tray_show_label->c_str());
+    }
+    if (self->tray_quit_item != nullptr) {
+      gtk_menu_item_set_label(GTK_MENU_ITEM(self->tray_quit_item),
+                              self->tray_quit_label->c_str());
     }
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else {
@@ -424,6 +580,10 @@ static void my_application_activate(GApplication* application) {
   fl_method_channel_set_method_call_handler(self->platform_channel,
                                             method_call_cb, self, nullptr);
 
+  g_signal_connect(window, "delete-event",
+                   G_CALLBACK(on_main_window_delete_event), self);
+  setup_linux_tray(self);
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
@@ -475,6 +635,19 @@ static void my_application_dispose(GObject* object) {
     g_clear_object(&self->dbus_conn);
   }
   g_clear_object(&self->platform_channel);
+  g_clear_object(&self->tray_icon);
+  if (self->tray_menu != nullptr) {
+    gtk_widget_destroy(self->tray_menu);
+    self->tray_menu = nullptr;
+    self->tray_show_item = nullptr;
+    self->tray_quit_item = nullptr;
+  }
+  delete self->tray_tooltip;
+  self->tray_tooltip = nullptr;
+  delete self->tray_show_label;
+  self->tray_show_label = nullptr;
+  delete self->tray_quit_label;
+  self->tray_quit_label = nullptr;
   if (self->pending_action != nullptr) {
     fl_value_unref(self->pending_action);
     self->pending_action = nullptr;
@@ -510,6 +683,15 @@ static void my_application_init(MyApplication* self) {
       new std::unordered_map<guint32,
                              std::unordered_map<std::string, std::string>>();
   self->pending_action = nullptr;
+  self->tray_icon = nullptr;
+  self->tray_menu = nullptr;
+  self->tray_show_item = nullptr;
+  self->tray_quit_item = nullptr;
+  self->minimize_to_tray_on_close = true;
+  self->force_quit = false;
+  self->tray_tooltip = new std::string("ZYSend");
+  self->tray_show_label = new std::string("Show ZYSend");
+  self->tray_quit_label = new std::string("Quit ZYSend");
 }
 
 MyApplication* my_application_new() {

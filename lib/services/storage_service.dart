@@ -11,11 +11,12 @@ import '../core/tls_certificate.dart';
 import '../models/app_settings.dart';
 import '../models/chat_message.dart';
 import '../models/device.dart';
+import '../models/message_group.dart';
 
 class StorageService {
   StorageService(this._platformBridge);
 
-  static const int maxMessagesPerPeer = 500;
+  static const int maxMessagesPerPeer = 2000;
   final PlatformBridge _platformBridge;
   final Uuid _uuid = const Uuid();
   final Map<String, Future<void>> _writeQueues = {};
@@ -51,6 +52,11 @@ class StorageService {
   Future<File> _chatFile(String peerId) async {
     final chats = await _ensureChatsDir();
     return File(p.join(chats.path, '${sanitizeIdForFile(peerId)}.json'));
+  }
+
+  Future<File> _groupsFile(String peerId) async {
+    final chats = await _ensureChatsDir();
+    return File(p.join(chats.path, '${sanitizeIdForFile(peerId)}.groups.json'));
   }
 
   Future<File> _tlsCertFile() async {
@@ -264,6 +270,47 @@ class StorageService {
   Future<void> deleteMessages(String peerId) async {
     try {
       final file = await _chatFile(peerId);
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {
+      // Ignore deletion errors.
+    }
+  }
+
+  Future<List<MessageGroup>> loadMessageGroups(String peerId) async {
+    try {
+      final file = await _groupsFile(peerId);
+      if (!await file.exists()) return <MessageGroup>[];
+      final raw = await file.readAsString();
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return <MessageGroup>[];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(MessageGroup.fromJson)
+          .where((g) => g.id.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return <MessageGroup>[];
+    }
+  }
+
+  Future<void> saveMessageGroups(
+    String peerId,
+    List<MessageGroup> groups,
+  ) async {
+    try {
+      final file = await _groupsFile(peerId);
+      final data = groups.map((g) => g.toJson()).toList();
+      await _writeJsonFile(file, data);
+    } catch (_) {
+      // Ignore transient disk errors.
+    }
+  }
+
+  Future<void> deleteMessageGroups(String peerId) async {
+    try {
+      final file = await _groupsFile(peerId);
       if (await file.exists()) {
         await file.delete();
       }

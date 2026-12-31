@@ -189,12 +189,16 @@ class PlatformBridge {
   final StreamController<NotificationActionEvent>
       _notificationActionController =
       StreamController<NotificationActionEvent>.broadcast();
+  final StreamController<bool> _windowVisibilityController =
+      StreamController<bool>.broadcast();
 
   Stream<List<String>> get onFilesDropped => _droppedFilesController.stream;
   Stream<PendingSharePayload> get onIncomingShare =>
       _incomingShareController.stream;
   Stream<NotificationActionEvent> get onNotificationAction =>
       _notificationActionController.stream;
+  Stream<bool> get onWindowVisibilityChanged =>
+      _windowVisibilityController.stream;
 
   bool get isAndroid => Platform.isAndroid;
   bool get isWindows => Platform.isWindows;
@@ -232,6 +236,12 @@ class PlatformBridge {
       final event = NotificationActionEvent.fromDynamic(call.arguments);
       if (event != null && !_notificationActionController.isClosed) {
         _notificationActionController.add(event);
+      }
+    } else if (call.method == 'onWindowVisibilityChanged') {
+      final raw = call.arguments;
+      final visible = raw is Map ? (raw['visible'] as bool?) : null;
+      if (visible != null && !_windowVisibilityController.isClosed) {
+        _windowVisibilityController.add(visible);
       }
     }
     return null;
@@ -283,6 +293,26 @@ class PlatformBridge {
     _droppedFilesController.close();
     _incomingShareController.close();
     _notificationActionController.close();
+    _windowVisibilityController.close();
+  }
+
+  Future<void> configureTray({
+    required bool minimizeToTrayOnClose,
+    required String tooltip,
+    required String showLabel,
+    required String quitLabel,
+  }) async {
+    if (!isDesktop) return;
+    try {
+      await _channel.invokeMethod<void>('configureTray', {
+        'minimizeToTrayOnClose': minimizeToTrayOnClose,
+        'tooltip': tooltip,
+        'showLabel': showLabel,
+        'quitLabel': quitLabel,
+      });
+    } catch (_) {
+      // Ignore platforms or test environments without native tray support.
+    }
   }
 
   Future<bool> requestNotificationPermission() async {

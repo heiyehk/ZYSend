@@ -590,6 +590,9 @@ void WindowsNotificationManager::BringToFront() {
   if (hwnd_ == nullptr) {
     return;
   }
+  if (!::IsWindowVisible(hwnd_)) {
+    ::ShowWindow(hwnd_, SW_SHOW);
+  }
   if (::IsIconic(hwnd_)) {
     ::ShowWindow(hwnd_, SW_RESTORE);
   }

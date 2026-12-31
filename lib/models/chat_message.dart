@@ -1,3 +1,5 @@
+import 'message_group.dart';
+
 enum MessageDirection {
   outgoing,
   incoming;
@@ -64,6 +66,8 @@ class ChatMessage {
     this.speedBytesPerSec = 0,
     this.downloadToken,
     this.errorMessage,
+    this.groupId,
+    this.groupName,
   });
 
   final String id;
@@ -84,12 +88,15 @@ class ChatMessage {
   final double speedBytesPerSec;
   final String? downloadToken;
   final String? errorMessage;
+  final String? groupId;
+  final String? groupName;
 
   static const Duration recallWindow = Duration(minutes: 5);
 
   bool get isOutgoing => direction == MessageDirection.outgoing;
   bool get isFileLike => type == MessageType.file || type == MessageType.image;
   bool get isRecalled => status == MessageStatus.recalled;
+  bool get hasGroup => groupId != null && groupId!.isNotEmpty;
 
   /// Returns true if an outgoing message can still be recalled at [now].
   bool canRecallAt(DateTime now) {
@@ -129,6 +136,8 @@ class ChatMessage {
     double? speedBytesPerSec,
     String? downloadToken,
     String? errorMessage,
+    String? groupId,
+    String? groupName,
     bool clearError = false,
     bool clearText = false,
     bool clearFilePaths = false,
@@ -152,6 +161,8 @@ class ChatMessage {
       speedBytesPerSec: speedBytesPerSec ?? this.speedBytesPerSec,
       downloadToken: downloadToken ?? this.downloadToken,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      groupId: groupId ?? this.groupId,
+      groupName: groupName ?? this.groupName,
     );
   }
 
@@ -181,6 +192,8 @@ class ChatMessage {
         'displayPath': displayPath,
         'transferredBytes': transferredBytes,
         'errorMessage': errorMessage,
+        if (groupId != null && groupId!.isNotEmpty) 'groupId': groupId,
+        if (groupName != null && groupName!.isNotEmpty) 'groupName': groupName,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
@@ -194,6 +207,12 @@ class ChatMessage {
     } else if (status == MessageStatus.pendingAccept) {
       status = MessageStatus.cancelled;
     }
+    final rawGroupId = (json['groupId'] as String?)?.trim();
+    final groupId =
+        (rawGroupId != null && rawGroupId.isNotEmpty) ? rawGroupId : null;
+    final groupName = groupId == null
+        ? null
+        : sanitizeMessageGroupName(json['groupName'] as String?);
     return ChatMessage(
       id: (json['id'] as String?) ?? '',
       peerId: (json['peerId'] as String?) ?? '',
@@ -211,6 +230,8 @@ class ChatMessage {
       displayPath: json['displayPath'] as String?,
       transferredBytes: (json['transferredBytes'] as num?)?.toInt() ?? 0,
       errorMessage: json['errorMessage'] as String?,
+      groupId: groupId,
+      groupName: groupName,
     );
   }
 }

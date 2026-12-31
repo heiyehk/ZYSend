@@ -12,6 +12,7 @@ import '../core/subnet_utils.dart';
 import '../core/tls_certificate.dart';
 import '../models/chat_message.dart';
 import '../models/device.dart';
+import '../models/message_group.dart';
 
 typedef PersistPublicDownloadFn = Future<SavedPublicFile?> Function(
   String sourcePath,
@@ -67,6 +68,8 @@ class _OutgoingOffer {
     required this.fileSize,
     required this.mimeType,
     required this.downloadToken,
+    this.groupId,
+    this.groupName,
   });
 
   final String transferId;
@@ -77,6 +80,8 @@ class _OutgoingOffer {
   final int fileSize;
   final String mimeType;
   final String downloadToken;
+  final String? groupId;
+  final String? groupName;
   HttpClient? activeUploadClient;
   bool acceptedOrTerminal = false;
   bool wsFallbackTried = false;
@@ -689,6 +694,7 @@ class TransferEngine {
         DateTime.now().millisecondsSinceEpoch;
 
     if (peerId.isNotEmpty && text.isNotEmpty) {
+      final groupMeta = _parseGroupMeta(decoded);
       onIncomingMessage?.call(
         ChatMessage(
           id: msgId,
@@ -698,6 +704,8 @@ class TransferEngine {
           timestamp: DateTime.fromMillisecondsSinceEpoch(tsMs),
           status: MessageStatus.delivered,
           text: text,
+          groupId: groupMeta.groupId,
+          groupName: groupMeta.groupName,
         ),
       );
     }
@@ -1272,6 +1280,7 @@ class TransferEngine {
         final tsMs = (data['timestampMs'] as num?)?.toInt() ??
             DateTime.now().millisecondsSinceEpoch;
         if (text.isNotEmpty) {
+          final groupMeta = _parseGroupMeta(data);
           onIncomingMessage?.call(
             ChatMessage(
               id: msgId,
@@ -1281,6 +1290,8 @@ class TransferEngine {
               timestamp: DateTime.fromMillisecondsSinceEpoch(tsMs),
               status: MessageStatus.delivered,
               text: text,
+              groupId: groupMeta.groupId,
+              groupName: groupMeta.groupName,
             ),
           );
         }
@@ -1337,6 +1348,7 @@ class TransferEngine {
             DateTime.now().millisecondsSinceEpoch;
         final isImage = mimeType.startsWith('image/') ||
             isImageFileName(fileName);
+        final groupMeta = _parseGroupMeta(data);
 
         onIncomingMessage?.call(
           ChatMessage(
@@ -1351,6 +1363,8 @@ class TransferEngine {
             fileSize: fileSize,
             mimeType: mimeType,
             downloadToken: downloadToken,
+            groupId: groupMeta.groupId,
+            groupName: groupMeta.groupName,
           ),
         );
         conn.sendJson({
@@ -1692,6 +1706,18 @@ class TransferEngine {
     }
   }
 
+  ({String? groupId, String? groupName}) _parseGroupMeta(
+    Map<String, dynamic> data,
+  ) {
+    final rawId = (data['groupId'] as String?)?.trim();
+    if (rawId == null || rawId.isEmpty) {
+      return (groupId: null, groupName: null);
+    }
+    final cleanName = sanitizeMessageGroupName(data['groupName'] as String?) ??
+        (rawId.length > 8 ? rawId.substring(0, 8) : rawId);
+    return (groupId: rawId, groupName: cleanName);
+  }
+
   Future<bool> _trySendTextOnSocket(
     _PeerConnection conn,
     ChatMessage message,
@@ -1705,6 +1731,11 @@ class TransferEngine {
         'senderId': _localInfo.id,
         'text': message.text ?? '',
         'timestampMs': message.timestamp.millisecondsSinceEpoch,
+        if (message.hasGroup) ...{
+          'groupId': message.groupId,
+          if (message.groupName != null && message.groupName!.isNotEmpty)
+            'groupName': message.groupName,
+        },
       });
       return await completer.future.timeout(
         const Duration(milliseconds: 5000),
@@ -1798,6 +1829,11 @@ class TransferEngine {
         'sender': _localInfo.toJson(),
         'text': message.text ?? '',
         'timestampMs': message.timestamp.millisecondsSinceEpoch,
+        if (message.hasGroup) ...{
+          'groupId': message.groupId,
+          if (message.groupName != null && message.groupName!.isNotEmpty)
+            'groupName': message.groupName,
+        },
       },
       recordError: true,
     );
@@ -1830,6 +1866,11 @@ class TransferEngine {
         'mimeType': offer.mimeType,
         'downloadToken': offer.downloadToken,
         'timestampMs': timestamp.millisecondsSinceEpoch,
+        if (offer.groupId != null && offer.groupId!.isNotEmpty) ...{
+          'groupId': offer.groupId,
+          if (offer.groupName != null && offer.groupName!.isNotEmpty)
+            'groupName': offer.groupName,
+        },
       });
       return await completer.future.timeout(
         const Duration(milliseconds: 3500),
@@ -1844,7 +1885,12 @@ class TransferEngine {
     }
   }
 
-  ChatMessage createOutgoingFileMessage(PeerDevice peer, PickedLocalFile file) {
+  ChatMessage createOutgoingFileMessage(
+    PeerDevice peer,
+    PickedLocalFile file, {
+    String? groupId,
+    String? groupName,
+  }) {
     final messageId = _uuid.v4();
     final transferId = _uuid.v4();
     final downloadToken = _uuid.v4();
@@ -1863,6 +1909,8 @@ class TransferEngine {
       mimeType: file.mimeType,
       localPath: file.path,
       downloadToken: downloadToken,
+      groupId: groupId,
+      groupName: groupName,
     );
   }
 
@@ -1882,6 +1930,8 @@ class TransferEngine {
       fileSize: file.size,
       mimeType: file.mimeType,
       downloadToken: downloadToken,
+      groupId: message.groupId,
+      groupName: message.groupName,
     );
     _outgoingOffers[transferId] = offer;
 

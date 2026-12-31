@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "resource.h"
 #include "utils.h"
 
 namespace {
@@ -26,6 +27,10 @@ using Microsoft::WRL::ComPtr;
 constexpr ULONG_PTR kCopyDataShareFiles = 0x5A595344;
 constexpr UINT kMsgFirewallDone = WM_APP + 101;
 constexpr UINT kMsgNotificationAction = WM_APP + 102;
+constexpr UINT kMsgTrayIcon = WM_APP + 103;
+constexpr UINT kTrayIconId = 1;
+constexpr UINT kTrayMenuShow = 40010;
+constexpr UINT kTrayMenuQuit = 40011;
 
 std::wstring Utf16FromUtf8(const std::string& utf8) {
   if (utf8.empty()) {
@@ -952,6 +957,8 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   SetupPlatformChannel();
+  taskbar_created_msg_ = ::RegisterWindowMessageW(L"TaskbarCreated");
+  InitTrayIcon();
   notification_manager_.Initialize(GetHandle(), kMsgNotificationAction);
   ::DragAcceptFiles(GetHandle(), TRUE);
 
@@ -1286,7 +1293,31 @@ void FlutterWindow::HandleMethodCall(
   }
 
   if (method == "bringToFront") {
-    notification_manager_.BringToFront();
+    RestoreFromTray();
+    result->Success();
+    return;
+  }
+
+  if (method == "configureTray") {
+    minimize_to_tray_on_close_ =
+        LookupBoolArg(call, "minimizeToTrayOnClose", minimize_to_tray_on_close_);
+    auto tooltip = LookupStringArg(call, "tooltip");
+    if (tooltip.has_value() && !tooltip->empty()) {
+      tray_tooltip_ = Utf16FromUtf8(*tooltip);
+    }
+    auto show_label = LookupStringArg(call, "showLabel");
+    if (show_label.has_value() && !show_label->empty()) {
+      tray_show_label_ = Utf16FromUtf8(*show_label);
+    }
+    auto quit_label = LookupStringArg(call, "quitLabel");
+    if (quit_label.has_value() && !quit_label->empty()) {
+      tray_quit_label_ = Utf16FromUtf8(*quit_label);
+    }
+    if (!tray_initialized_) {
+      InitTrayIcon();
+    } else {
+      UpdateTrayTooltip();
+    }
     result->Success();
     return;
   }
@@ -1294,7 +1325,146 @@ void FlutterWindow::HandleMethodCall(
   result->NotImplemented();
 }
 
+void FlutterWindow::InitTrayIcon() {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr || tray_initialized_) {
+    return;
+  }
+  if (tray_icon_ == nullptr) {
+    HINSTANCE hinst = ::GetModuleHandleW(nullptr);
+    int cx = ::GetSystemMetrics(SM_CXSMICON);
+    int cy = ::GetSystemMetrics(SM_CYSMICON);
+    HANDLE loaded = ::LoadImageW(hinst, MAKEINTRESOURCEW(IDI_APP_ICON),
+                                 IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
+    if (loaded != nullptr) {
+      tray_icon_ = static_cast<HICON>(loaded);
+      tray_icon_owned_ = true;
+    } else {
+      tray_icon_ = ::LoadIconW(hinst, MAKEINTRESOURCEW(IDI_APP_ICON));
+      tray_icon_owned_ = false;
+    }
+  }
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = hwnd;
+  nid.uID = kTrayIconId;
+  nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  nid.uCallbackMessage = kMsgTrayIcon;
+  nid.hIcon = tray_icon_;
+  ::wcsncpy_s(nid.szTip, tray_tooltip_.c_str(), _TRUNCATE);
+  if (::Shell_NotifyIconW(NIM_ADD, &nid) != FALSE) {
+    tray_initialized_ = true;
+  }
+}
+
+void FlutterWindow::RemoveTrayIcon() {
+  if (tray_initialized_) {
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = GetHandle();
+    nid.uID = kTrayIconId;
+    ::Shell_NotifyIconW(NIM_DELETE, &nid);
+    tray_initialized_ = false;
+  }
+  if (tray_icon_ != nullptr && tray_icon_owned_) {
+    ::DestroyIcon(tray_icon_);
+  }
+  tray_icon_ = nullptr;
+  tray_icon_owned_ = false;
+}
+
+void FlutterWindow::UpdateTrayTooltip() {
+  HWND hwnd = GetHandle();
+  if (!tray_initialized_ || hwnd == nullptr) {
+    return;
+  }
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = hwnd;
+  nid.uID = kTrayIconId;
+  nid.uFlags = NIF_TIP;
+  ::wcsncpy_s(nid.szTip, tray_tooltip_.c_str(), _TRUNCATE);
+  ::Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void FlutterWindow::NotifyWindowVisibility(bool visible) {
+  if (last_reported_visible_ == visible) {
+    return;
+  }
+  last_reported_visible_ = visible;
+  if (!platform_channel_) {
+    return;
+  }
+  try {
+    flutter::EncodableMap args;
+    args[flutter::EncodableValue("visible")] =
+        flutter::EncodableValue(visible);
+    platform_channel_->InvokeMethod(
+        "onWindowVisibilityChanged",
+        std::make_unique<flutter::EncodableValue>(args));
+  } catch (...) {
+    // Keep noexcept safety when invoked from WndProc.
+  }
+}
+
+void FlutterWindow::HideToTray() {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  ::ShowWindow(hwnd, SW_HIDE);
+  NotifyWindowVisibility(false);
+}
+
+void FlutterWindow::RestoreFromTray() {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  if (!::IsWindowVisible(hwnd)) {
+    ::ShowWindow(hwnd, SW_SHOW);
+  }
+  if (::IsIconic(hwnd)) {
+    ::ShowWindow(hwnd, SW_RESTORE);
+  }
+  ::SetForegroundWindow(hwnd);
+  NotifyWindowVisibility(true);
+}
+
+void FlutterWindow::ShowTrayContextMenu() {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  HMENU menu = ::CreatePopupMenu();
+  if (menu == nullptr) {
+    return;
+  }
+  ::AppendMenuW(menu, MF_STRING, kTrayMenuShow, tray_show_label_.c_str());
+  ::SetMenuDefaultItem(menu, kTrayMenuShow, FALSE);
+  ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  ::AppendMenuW(menu, MF_STRING, kTrayMenuQuit, tray_quit_label_.c_str());
+
+  POINT pt{};
+  ::GetCursorPos(&pt);
+  ::SetForegroundWindow(hwnd);
+  UINT cmd = static_cast<UINT>(
+      ::TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                       pt.x, pt.y, 0, hwnd, nullptr));
+  ::PostMessageW(hwnd, WM_NULL, 0, 0);
+  ::DestroyMenu(menu);
+
+  if (cmd == kTrayMenuShow) {
+    RestoreFromTray();
+  } else if (cmd == kTrayMenuQuit) {
+    force_quit_ = true;
+    RemoveTrayIcon();
+    ::DestroyWindow(hwnd);
+  }
+}
+
 void FlutterWindow::OnDestroy() {
+  RemoveTrayIcon();
   pending_firewall_result_.reset();
   notification_manager_.Shutdown();
   platform_channel_.reset();
@@ -1318,14 +1488,43 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  if (taskbar_created_msg_ != 0 && message == taskbar_created_msg_) {
+    tray_initialized_ = false;
+    InitTrayIcon();
+    return 0;
+  }
+
   switch (message) {
+    case WM_CLOSE:
+      if (minimize_to_tray_on_close_ && !force_quit_ && tray_initialized_) {
+        HideToTray();
+        return 0;
+      }
+      break;
+    case WM_SHOWWINDOW:
+      if (lparam == 0) {
+        NotifyWindowVisibility(wparam != FALSE);
+      }
+      break;
+    case kMsgTrayIcon: {
+      UINT ev = LOWORD(lparam);
+      if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) {
+        RestoreFromTray();
+        return 0;
+      }
+      if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
+        ShowTrayContextMenu();
+        return 0;
+      }
+      return 0;
+    }
     case kMsgNotificationAction: {
       std::unique_ptr<NotificationActionCallbackData> cb(
           reinterpret_cast<NotificationActionCallbackData*>(lparam));
       if (cb) {
         try {
           if (cb->action_id == "open") {
-            notification_manager_.BringToFront();
+            RestoreFromTray();
           }
           if (platform_channel_) {
             flutter::EncodableMap payload_map;

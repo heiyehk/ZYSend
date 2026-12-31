@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -753,6 +754,177 @@ void main() {
     } finally {
       await engineA1.stop();
       await engineA2.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test('message groups preserve groupId and groupName over WebSocket and HTTPS',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_grp_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final srcFile = File(p.join(tempRoot.path, 'notes.txt'));
+    await srcFile.writeAsString('grouped file content');
+
+    final receivedTexts = <ChatMessage>[];
+    final bUngroupedText = Completer<ChatMessage>();
+    final bGroupedText = Completer<ChatMessage>();
+    final bHttpFallbackText = Completer<ChatMessage>();
+    final bGroupedOffer = Completer<ChatMessage>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Sender-A');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Receiver-B');
+
+    final infoA = LocalDeviceInfo(
+      id: 'grp-peer-a',
+      alias: 'Sender-A',
+      platform: DevicePlatform.windows,
+      port: 0,
+      version: '0.0.8',
+      localIps: const ['127.0.0.1'],
+      certFingerprint: certA.fingerprint,
+    );
+    final engineA = TransferEngine(
+      localInfo: infoA,
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+    );
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'grp-peer-b',
+        alias: 'Receiver-B',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.8',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+      onIncomingMessage: (msg) {
+        if (msg.type == MessageType.text) {
+          receivedTexts.add(msg);
+          if (msg.id == 'm-ungrouped' && !bUngroupedText.isCompleted) {
+            bUngroupedText.complete(msg);
+          } else if (msg.id == 'm-grouped' && !bGroupedText.isCompleted) {
+            bGroupedText.complete(msg);
+          } else if (msg.id == 'm-http-grouped' &&
+              !bHttpFallbackText.isCompleted) {
+            bHttpFallbackText.complete(msg);
+          }
+        } else if (msg.isFileLike && !bGroupedOffer.isCompleted) {
+          bGroupedOffer.complete(msg);
+        }
+      },
+    );
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+      final peerB = await engineA.connectToPeer(
+        '127.0.0.1',
+        portB,
+        expectedFingerprint: certB.fingerprint,
+      );
+      expect(peerB, isNotNull);
+
+      expect(
+        await engineA.sendText(
+          peerB!,
+          ChatMessage(
+            id: 'm-ungrouped',
+            peerId: peerB.id,
+            direction: MessageDirection.outgoing,
+            type: MessageType.text,
+            timestamp: DateTime.now(),
+            status: MessageStatus.sending,
+            text: '普通消息',
+          ),
+        ),
+        isTrue,
+      );
+      final ungroupedMsg =
+          await bUngroupedText.future.timeout(const Duration(seconds: 3));
+      expect(ungroupedMsg.groupId, isNull);
+      expect(ungroupedMsg.groupName, isNull);
+
+      expect(
+        await engineA.sendText(
+          peerB,
+          ChatMessage(
+            id: 'm-grouped',
+            peerId: peerB.id,
+            direction: MessageDirection.outgoing,
+            type: MessageType.text,
+            timestamp: DateTime.now(),
+            status: MessageStatus.sending,
+            text: '分组消息',
+            groupId: 'grp-1',
+            groupName: '工作资料',
+          ),
+        ),
+        isTrue,
+      );
+      final groupedMsg =
+          await bGroupedText.future.timeout(const Duration(seconds: 3));
+      expect(groupedMsg.groupId, 'grp-1');
+      expect(groupedMsg.groupName, '工作资料');
+
+      final picked = PickedLocalFile(
+        path: srcFile.path,
+        name: 'notes.txt',
+        size: await srcFile.length(),
+        mimeType: 'text/plain',
+      );
+      final offerMsg = engineA.createOutgoingFileMessage(
+        peerB,
+        picked,
+        groupId: 'grp-1',
+        groupName: '工作资料',
+      );
+      expect(await engineA.sendFileMessage(peerB, offerMsg, picked), isTrue);
+      final recvOffer =
+          await bGroupedOffer.future.timeout(const Duration(seconds: 3));
+      expect(recvOffer.groupId, 'grp-1');
+      expect(recvOffer.groupName, '工作资料');
+
+      // Direct HTTPS /api/v1/text fallback should also preserve group metadata.
+      final client = createPinnedHttpClient(
+        expectedFingerprint: certB.fingerprint,
+      );
+      try {
+        final req = await client.postUrl(
+          Uri.parse('https://127.0.0.1:$portB/api/v1/text'),
+        );
+        req.headers.contentType = ContentType.json;
+        req.write(
+          jsonEncode({
+            'messageId': 'm-http-grouped',
+            'senderId': infoA.id,
+            'sender': infoA.toJson(),
+            'text': 'HTTPS 分组消息',
+            'timestampMs': DateTime.now().millisecondsSinceEpoch,
+            'groupId': 'grp-http',
+            'groupName': '离线兜底组',
+          }),
+        );
+        final resp = await req.close();
+        await resp.drain<void>();
+        expect(resp.statusCode, HttpStatus.ok);
+      } finally {
+        client.close(force: true);
+      }
+      final httpMsg =
+          await bHttpFallbackText.future.timeout(const Duration(seconds: 3));
+      expect(httpMsg.groupId, 'grp-http');
+      expect(httpMsg.groupName, '离线兜底组');
+      expect(receivedTexts.length, 3);
+    } finally {
+      await engineA.stop();
       await engineB.stop();
       if (await tempRoot.exists()) {
         await tempRoot.delete(recursive: true);

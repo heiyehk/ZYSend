@@ -17,27 +17,24 @@
   <img src="docs/screenshots/mobile-en.png" width="23.5%" alt="ZYSend Mobile (Dark)" />
 </p>
 
-ZYSend is a lightweight LAN file and message transfer tool for Windows, macOS, Linux, and Android. With a small footprint and low memory usage, it connects devices directly over TLS-encrypted LAN links without accounts or cloud servers. Send text, screenshots, and files in a familiar chat-style timeline—complete with cross-subnet discovery and direct connection, offline queueing (automatically sends once the peer is back online), 5-minute message recall, one-click resend, and 11 interface languages.
+ZYSend is a lightweight LAN file and message transfer tool for Windows, macOS, Linux, and Android. With a small footprint and low memory usage, it connects devices directly over TLS-encrypted LAN links without accounts or cloud servers. Send text, screenshots, and files in a familiar chat-style timeline—complete with cross-subnet discovery and direct connection, topic-based message groups, offline queueing (auto-sends when the peer comes back online), 5-minute recall, one-click resend, desktop system tray background mode, and 11 interface languages.
 
 ## Features
 
-- Scans adjacent `/24` subnets automatically alongside UDP multicast/broadcast (`224.0.0.168:53318`), plus custom CIDR/IP ranges and direct IP connect.
-- Works over a single encrypted WebSocket when only one side can dial out (double NAT), with HTTPS pull/push and WebSocket chunked streaming fallback.
-- Generates a self-signed ECDSA P-256 certificate on first launch and pins peer SHA-256 fingerprints over HTTPS/WSS.
-- Chat timeline with timestamps, clickable links, staged multi-file + text combined sending, `Ctrl+V` / right-click paste for text, screenshots, and files, drag-and-drop, 5-minute recall, and one-click resend on disconnect or failure.
-- Local-only peer renaming, right-click (desktop) / long-press (Android) menus on the conversation list, and right-click copy for images and files.
-- Two receive modes: **Whitelist only (default)**, which auto-accepts whitelisted devices and prompts for others, and **Accept all**.
-- Native notifications and progress: Android notification progress bar with Accept / Trust / Decline actions, Windows Toast notifications with buttons and taskbar progress, macOS Notification Center with Dock progress, and Linux D-Bus notifications.
-- Android system share menu (`SEND` / `SEND_MULTIPLE`), `Download/ZYSend` saving, and APK install-permission guidance.
-- Windows right-click "Send to → ZYSend", firewall status check with one-click allow, per-user installer (no admin prompt), compact `920×640` default window, and `Esc` back navigation in settings pages.
-- 11 languages (Follow System, zh, zh-Hant, en, ja, ko, es, fr, de, pt, ru, ar) with matching random device names.
-- Built-in update check against GitHub Releases. Pure Dart dependencies only, no third-party native Flutter plugins.
+- **Cross-subnet discovery & direct connect**: Scans adjacent `/24` subnets automatically alongside UDP multicast/broadcast (`224.0.0.168:53318`), plus custom CIDR/IP ranges and direct IP connect.
+- **Double-NAT duplex & fallback streaming**: Shares a single encrypted WebSocket for two-way chat and file transfer when only one side can dial out, with HTTPS pull/push and WebSocket chunked streaming fallback.
+- **Local TLS encryption**: Generates a self-signed ECDSA P-256 certificate on first launch and pins peer SHA-256 fingerprints over HTTPS/WSS.
+- **Chat-style transfer experience**: Timestamps, clickable links, staged multi-file + text combined sending, drag-and-drop, `Ctrl+V` / right-click paste for text, screenshots, and files, 5-minute recall, and one-click resend on disconnect or failure.
+- **Message groups & paginated history**: Per-peer isolated message groups (up to 24 characters) with a top switcher between **All** and **Groups** plus a quick-switch bar for existing groups. Messages are ungrouped by default; entering a group tags both sending and replies to that group, with local-only rename, full group deletion, and paginated message loading for large histories.
+- **Offline send queue**: Compose text and files even while a peer is offline—items wait in queue (with single or batch cancel) and transmit automatically once the peer reconnects.
+- **Peer management & receive policy**: Local-only peer renaming, right-click (desktop) / long-press (Android) menus, right-click copy/open/reveal for images and files, and two receive modes: **Whitelist only (default)** and **Accept all**.
+- **Desktop system tray & native notifications**: Native system tray on Windows, macOS, and Linux with **Minimize to tray on close** enabled by default (configurable in Settings). Native notifications and progress across Android, Windows Toast + taskbar progress, macOS Notification Center + Dock progress, and Linux D-Bus.
+- **Platform integration**: Android system share menu (`SEND` / `SEND_MULTIPLE`), `Download/ZYSend` saving, and APK install guidance; Windows right-click "Send to → ZYSend", firewall check with one-click allow, per-user installer (no admin prompt); compact `920×640` desktop window and `Esc` back navigation in settings.
+- **11 languages & zero native plugins**: Follow System plus 11 interface languages (zh, zh-Hant, en, ja, ko, es, fr, de, pt, ru, ar) with localized random device names, built-in GitHub Releases update check, and pure Dart dependencies with no third-party native Flutter plugins.
 
 ## Downloads
 
-ZYSend is **completely free and open-source** and **not listed on any app store**. [GitHub Releases](https://github.com/heiyehk/ZYSend/releases) is the only official source.
-
-The official package ID across platforms is `io.github.heiyehk.zysend`. Android users upgrading from `0.0.5` or earlier should uninstall the older `com.zy.zysend` build first.
+ZYSend is **free for non-commercial use (source-available)** and **not listed on any app store**. [GitHub Releases](https://github.com/heiyehk/ZYSend/releases) is the only official source, using unified package ID `io.github.heiyehk.zysend` across all platforms.
 
 | File | Platform | Notes |
 | --- | --- | --- |
@@ -70,7 +67,7 @@ flutter build linux --release
 Windows NSIS installer (requires NSIS 3.x):
 
 ```powershell
-makensis /INPUTCHARSET UTF8 /DAPP_VERSION=0.0.7 installer\zysend.nsi
+makensis /INPUTCHARSET UTF8 /DAPP_VERSION=0.0.8 installer\zysend.nsi
 ```
 
 ## License

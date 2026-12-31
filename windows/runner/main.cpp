@@ -36,6 +36,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       cds.lpData = payload.data();
       ::SendMessageW(existing, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds));
     }
+    if (!::IsWindowVisible(existing)) {
+      ::ShowWindow(existing, SW_SHOW);
+    }
     if (::IsIconic(existing)) {
       ::ShowWindow(existing, SW_RESTORE);
     }

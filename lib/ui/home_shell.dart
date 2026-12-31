@@ -232,6 +232,36 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                       ),
                     ),
                     const SizedBox(height: 12),
+                    if (req.message.hasGroup) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primary
+                              .withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          l10n.incomingGroupLabel(
+                            widget.controller.groupDisplayNameFor(
+                                  req.peerId,
+                                  req.message.groupId,
+                                  fallbackName: req.message.groupName,
+                                ) ??
+                                req.message.groupName ??
+                                '',
+                          ),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     Text(
                       isFile ? l10n.incomingFileInfo : l10n.incomingMsgContent,
                       style: TextStyle(

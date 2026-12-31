@@ -7,6 +7,7 @@
 #include <flutter/method_channel.h>
 
 #include <memory>
+#include <string>
 
 #include "notifications.h"
 #include "win32_window.h"
@@ -27,6 +28,13 @@ class FlutterWindow : public Win32Window {
 
  private:
   void SetupPlatformChannel();
+  void InitTrayIcon();
+  void RemoveTrayIcon();
+  void UpdateTrayTooltip();
+  void HideToTray();
+  void RestoreFromTray();
+  void ShowTrayContextMenu();
+  void NotifyWindowVisibility(bool visible);
   void HandleMethodCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
@@ -39,6 +47,16 @@ class FlutterWindow : public Win32Window {
       pending_firewall_result_;
   int pending_firewall_port_ = 53318;
   WindowsNotificationManager notification_manager_;
+  bool tray_initialized_ = false;
+  bool minimize_to_tray_on_close_ = true;
+  bool force_quit_ = false;
+  bool last_reported_visible_ = true;
+  UINT taskbar_created_msg_ = 0;
+  HICON tray_icon_ = nullptr;
+  bool tray_icon_owned_ = false;
+  std::wstring tray_tooltip_ = L"ZYSend";
+  std::wstring tray_show_label_ = L"Show ZYSend";
+  std::wstring tray_quit_label_ = L"Quit ZYSend";
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

@@ -3,7 +3,7 @@ import FlutterMacOS
 import UniformTypeIdentifiers
 import UserNotifications
 
-class MainFlutterWindow: NSWindow {
+class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private var registeredCategories: [String: UNNotificationCategory] = [:]
   private var dockProgressIndicator: NSProgressIndicator?
 
@@ -14,6 +14,7 @@ class MainFlutterWindow: NSWindow {
     self.minSize = NSSize(width: 420, height: 520)
     self.center()
     self.title = "ZYSend"
+    self.delegate = self
 
     let channel = FlutterMethodChannel(
       name: "io.github.heiyehk.zysend/platform",
@@ -117,9 +118,29 @@ class MainFlutterWindow: NSWindow {
         self.updateDockProgress(state: state, progress: progress)
         result(nil)
       case "bringToFront":
-        NSApp.activate(ignoringOtherApps: true)
-        self.deminiaturize(nil)
-        self.makeKeyAndOrderFront(nil)
+        if let delegate = NSApp.delegate as? AppDelegate {
+          delegate.showMainWindow()
+        } else {
+          NSApp.activate(ignoringOtherApps: true)
+          self.deminiaturize(nil)
+          self.makeKeyAndOrderFront(nil)
+        }
+        result(nil)
+      case "configureTray":
+        let args = call.arguments as? [String: Any]
+        if let delegate = NSApp.delegate as? AppDelegate {
+          let minimize = (args?["minimizeToTrayOnClose"] as? Bool)
+            ?? delegate.minimizeToTrayOnClose
+          let tooltip = (args?["tooltip"] as? String) ?? "ZYSend"
+          let showLabel = (args?["showLabel"] as? String) ?? "Show ZYSend"
+          let quitLabel = (args?["quitLabel"] as? String) ?? "Quit ZYSend"
+          delegate.configureTray(
+            minimizeToTrayOnClose: minimize,
+            tooltip: tooltip,
+            showLabel: showLabel,
+            quitLabel: quitLabel
+          )
+        }
         result(nil)
       default:
         result(FlutterMethodNotImplemented)
@@ -129,6 +150,19 @@ class MainFlutterWindow: NSWindow {
     RegisterGeneratedPlugins(registry: flutterViewController)
 
     super.awakeFromNib()
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if let delegate = NSApp.delegate as? AppDelegate,
+       delegate.minimizeToTrayOnClose && !delegate.isQuitting {
+      self.orderOut(nil)
+      delegate.platformChannel?.invokeMethod(
+        "onWindowVisibilityChanged",
+        arguments: ["visible": false]
+      )
+      return false
+    }
+    return true
   }
 
   private func showSystemNotification(

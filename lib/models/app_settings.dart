@@ -25,6 +25,7 @@ class AppSettings {
     this.themeMode = ThemeMode.system,
     this.localeCode,
     this.windowsSendToInitialized = false,
+    this.minimizeToTrayOnClose = true,
   });
 
   final String deviceId;
@@ -39,6 +40,7 @@ class AppSettings {
   final ThemeMode themeMode;
   final String? localeCode;
   final bool windowsSendToInitialized;
+  final bool minimizeToTrayOnClose;
 
   bool get autoAcceptFiles => receiveMode == ReceiveMode.autoAccept;
 
@@ -57,6 +59,7 @@ class AppSettings {
     String? localeCode,
     bool clearLocaleCode = false,
     bool? windowsSendToInitialized,
+    bool? minimizeToTrayOnClose,
   }) {
     return AppSettings(
       deviceId: deviceId ?? this.deviceId,
@@ -74,6 +77,8 @@ class AppSettings {
       localeCode: clearLocaleCode ? null : (localeCode ?? this.localeCode),
       windowsSendToInitialized:
           windowsSendToInitialized ?? this.windowsSendToInitialized,
+      minimizeToTrayOnClose:
+          minimizeToTrayOnClose ?? this.minimizeToTrayOnClose,
     );
   }
 
@@ -91,6 +96,7 @@ class AppSettings {
         'themeMode': themeMode.name,
         'localeCode': localeCode,
         'windowsSendToInitialized': windowsSendToInitialized,
+        'minimizeToTrayOnClose': minimizeToTrayOnClose,
       };
 
   factory AppSettings.fromJson(
@@ -148,6 +154,8 @@ class AppSettings {
               : null,
       windowsSendToInitialized:
           (json['windowsSendToInitialized'] as bool?) ?? false,
+      minimizeToTrayOnClose:
+          (json['minimizeToTrayOnClose'] as bool?) ?? true,
     );
   }
 }

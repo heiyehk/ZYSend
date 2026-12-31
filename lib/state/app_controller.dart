@@ -12,10 +12,16 @@ import '../l10n/app_localizations.dart';
 import '../models/app_settings.dart';
 import '../models/chat_message.dart';
 import '../models/device.dart';
+import '../models/message_group.dart';
 import '../services/discovery_service.dart';
 import '../services/storage_service.dart';
 import '../services/transfer_engine.dart';
 import '../services/update_service.dart';
+
+enum ChatViewMode {
+  allMessages,
+  groups,
+}
 
 class IncomingRequest {
   const IncomingRequest({
@@ -58,6 +64,13 @@ class AppController extends ChangeNotifier {
     );
     _notificationActionSub =
         this.platformBridge.onNotificationAction.listen(_handleNotificationAction);
+    _windowVisSub =
+        this.platformBridge.onWindowVisibilityChanged.listen((visible) {
+      setAppForeground(visible);
+      if (visible) {
+        unawaited(onAppResumed());
+      }
+    });
   }
 
   /// Creates a pre-populated controller without binding sockets for widget tests.
@@ -66,6 +79,7 @@ class AppController extends ChangeNotifier {
     required this._interfaces,
     required List<PeerDevice> peers,
     Map<String, List<ChatMessage>>? conversations,
+    Map<String, List<MessageGroup>>? messageGroups,
     PlatformBridge? platformBridge,
     UpdateService? updateService,
     this._pendingShare,
@@ -101,9 +115,17 @@ class AppController extends ChangeNotifier {
       _peers[peer.id] = peer;
     }
     _sortedPeersCache = null;
+    if (messageGroups != null) {
+      messageGroups.forEach((key, value) {
+        _groupsByPeer[key] = List<MessageGroup>.from(value);
+      });
+    }
     if (conversations != null) {
       conversations.forEach((key, value) {
         _conversations[key] = List<ChatMessage>.from(value);
+        for (final msg in value) {
+          _ensureGroupForMessage(msg, persist: false);
+        }
       });
     }
     if (pendingIncomingRequests != null) {
@@ -114,9 +136,17 @@ class AppController extends ChangeNotifier {
     }
     _notificationActionSub =
         this.platformBridge.onNotificationAction.listen(_handleNotificationAction);
+    _windowVisSub =
+        this.platformBridge.onWindowVisibilityChanged.listen((visible) {
+      setAppForeground(visible);
+      if (visible) {
+        unawaited(onAppResumed());
+      }
+    });
   }
 
-  static const String appVersion = '0.0.7';
+  static const String appVersion = '0.0.8';
+  static const int defaultMessagePageSize = 30;
 
   final PlatformBridge platformBridge;
   final UpdateService updateService;
@@ -129,6 +159,7 @@ class AppController extends ChangeNotifier {
   StreamSubscription<List<String>>? _dropSub;
   StreamSubscription<PendingSharePayload>? _shareSub;
   StreamSubscription<NotificationActionEvent>? _notificationActionSub;
+  StreamSubscription<bool>? _windowVisSub;
   TlsIdentity? _tlsIdentity;
   bool _isAppInForeground = true;
   String? _pendingOpenPeerId;
@@ -167,6 +198,9 @@ class AppController extends ChangeNotifier {
   String _saveDirectoryPath = '';
   final Map<String, PeerDevice> _peers = {};
   final Map<String, List<ChatMessage>> _conversations = {};
+  final Map<String, List<MessageGroup>> _groupsByPeer = {};
+  final Map<String, ChatViewMode> _chatViewModeByPeer = {};
+  final Map<String, String> _activeGroupIdByPeer = {};
   final Map<String, List<PickedLocalFile>> _stagedFiles = {};
   final Map<String, String> _draftTexts = {};
   final Map<String, int> _draftRevisions = {};
@@ -655,6 +689,269 @@ class AppController extends ChangeNotifier {
     return frozen;
   }
 
+  void _syncDesktopTrayConfig() {
+    if (!platformBridge.isDesktop) return;
+    unawaited(
+      platformBridge.configureTray(
+        minimizeToTrayOnClose: _settings.minimizeToTrayOnClose,
+        tooltip: 'ZYSend',
+        showLabel: l10n.trayShowWindow,
+        quitLabel: l10n.trayQuit,
+      ),
+    );
+  }
+
+  ChatViewMode chatViewModeFor(String peerId) =>
+      _chatViewModeByPeer[peerId] ?? ChatViewMode.allMessages;
+
+  String? activeGroupIdFor(String peerId) => _activeGroupIdByPeer[peerId];
+
+  MessageGroup? messageGroupById(String peerId, String? groupId) {
+    if (groupId == null || groupId.isEmpty) return null;
+    final list = _groupsByPeer[peerId];
+    if (list == null) return null;
+    for (final group in list) {
+      if (group.id == groupId) return group;
+    }
+    return null;
+  }
+
+  MessageGroup? activeGroupFor(String peerId) =>
+      messageGroupById(peerId, _activeGroupIdByPeer[peerId]);
+
+  String? groupDisplayNameFor(
+    String peerId,
+    String? groupId, {
+    String? fallbackName,
+  }) {
+    final group = messageGroupById(peerId, groupId);
+    if (group != null) return group.displayName;
+    return sanitizeMessageGroupName(fallbackName);
+  }
+
+  List<MessageGroup> messageGroupsFor(String peerId) {
+    final list = List<MessageGroup>.from(
+      _groupsByPeer[peerId] ?? const <MessageGroup>[],
+    );
+    list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return List.unmodifiable(list);
+  }
+
+  List<MessageGroupSummary> messageGroupSummariesFor(String peerId) {
+    final groups = _groupsByPeer[peerId] ?? const <MessageGroup>[];
+    if (groups.isEmpty) return const <MessageGroupSummary>[];
+    final messages = _conversations[peerId] ?? const <ChatMessage>[];
+    final counts = <String, int>{};
+    final latestByGroup = <String, ChatMessage>{};
+    for (final msg in messages) {
+      final gid = msg.groupId;
+      if (gid == null || gid.isEmpty) continue;
+      counts[gid] = (counts[gid] ?? 0) + 1;
+      latestByGroup[gid] = msg;
+    }
+    final summaries = groups.map((group) {
+      final latest = latestByGroup[group.id];
+      final lastActivity = latest != null &&
+              latest.timestamp.isAfter(group.updatedAt)
+          ? latest.timestamp
+          : group.updatedAt;
+      return MessageGroupSummary(
+        group: group,
+        messageCount: counts[group.id] ?? 0,
+        latestMessage: latest,
+        lastActivity: lastActivity,
+      );
+    }).toList();
+    summaries.sort((a, b) => b.lastActivity.compareTo(a.lastActivity));
+    return List.unmodifiable(summaries);
+  }
+
+  ({List<ChatMessage> items, int totalCount, bool hasMore}) pagedMessagesFor(
+    String peerId, {
+    String? groupId,
+    required int limit,
+  }) {
+    final all = _conversations[peerId] ?? const <ChatMessage>[];
+    final filtered = (groupId == null || groupId.isEmpty)
+        ? all
+        : all.where((m) => m.groupId == groupId).toList(growable: false);
+    final total = filtered.length;
+    if (total == 0) {
+      return (items: const <ChatMessage>[], totalCount: 0, hasMore: false);
+    }
+    final safeLimit = limit < 1 ? 1 : limit;
+    final count = total < safeLimit ? total : safeLimit;
+    return (
+      items: List.unmodifiable(filtered.sublist(total - count, total)),
+      totalCount: total,
+      hasMore: total > count,
+    );
+  }
+
+  void setChatViewMode(String peerId, ChatViewMode mode) {
+    final prevMode = chatViewModeFor(peerId);
+    final hadActive = _activeGroupIdByPeer.remove(peerId) != null;
+    _chatViewModeByPeer[peerId] = mode;
+    if (prevMode != mode || hadActive) {
+      notifyListeners();
+    }
+  }
+
+  void enterMessageGroup(String peerId, String groupId) {
+    if (messageGroupById(peerId, groupId) == null) return;
+    _chatViewModeByPeer[peerId] = ChatViewMode.groups;
+    _activeGroupIdByPeer[peerId] = groupId;
+    notifyListeners();
+  }
+
+  void exitMessageGroup(String peerId) {
+    _chatViewModeByPeer[peerId] = ChatViewMode.groups;
+    _activeGroupIdByPeer.remove(peerId);
+    notifyListeners();
+  }
+
+  MessageGroup? createMessageGroup(
+    String peerId,
+    String rawName, {
+    bool autoEnter = true,
+  }) {
+    final cleanName = sanitizeMessageGroupName(rawName);
+    if (cleanName == null) return null;
+    final now = DateTime.now();
+    final group = MessageGroup(
+      id: _uuid.v4(),
+      name: cleanName,
+      createdAt: now,
+      updatedAt: now,
+    );
+    final list = _groupsByPeer.putIfAbsent(peerId, () => <MessageGroup>[]);
+    list.add(group);
+    unawaited(_storage.saveMessageGroups(peerId, list));
+    unawaited(_persistKnownPeers());
+    if (autoEnter) {
+      _chatViewModeByPeer[peerId] = ChatViewMode.groups;
+      _activeGroupIdByPeer[peerId] = group.id;
+    }
+    notifyListeners();
+    return group;
+  }
+
+  Future<bool> renameMessageGroupLocally(
+    String peerId,
+    String groupId,
+    String rawNewName,
+  ) async {
+    final cleanName = sanitizeMessageGroupName(rawNewName);
+    if (cleanName == null) return false;
+    final list = _groupsByPeer[peerId];
+    if (list == null) return false;
+    final idx = list.indexWhere((g) => g.id == groupId);
+    if (idx < 0) return false;
+    final existing = list[idx];
+    list[idx] = cleanName == existing.name
+        ? existing.copyWith(clearLocalName: true)
+        : existing.copyWith(localName: cleanName);
+    _emitToast(l10n.messageGroupRenamedToast);
+    await _storage.saveMessageGroups(peerId, list);
+    return true;
+  }
+
+  Future<void> deleteMessageGroup(String peerId, String groupId) async {
+    final groups = _groupsByPeer[peerId];
+    final groupIdx = groups?.indexWhere((g) => g.id == groupId) ?? -1;
+    final removedGroup =
+        (groups != null && groupIdx >= 0) ? groups[groupIdx] : null;
+    final displayName = removedGroup?.displayName ??
+        groupDisplayNameFor(peerId, groupId) ??
+        groupId;
+
+    final list = _conversations[peerId];
+    if (list != null) {
+      final toDelete =
+          list.where((m) => m.groupId == groupId).toList(growable: false);
+      for (final msg in toDelete) {
+        if (msg.status == MessageStatus.waitingOnline) {
+          _waitingFilePayloads.remove(msg.id);
+        } else if (msg.status.isActiveTransfer) {
+          _engine?.cancelTransfer(msg);
+          _clearTransferProgressNotif(msg.id);
+        }
+      }
+      list.removeWhere((m) => m.groupId == groupId);
+      unawaited(_storage.saveMessages(peerId, list));
+    }
+
+    _removePendingRequestsWhere(
+      (r) => r.peerId == peerId && r.message.groupId == groupId,
+    );
+
+    if (groups != null && groupIdx >= 0) {
+      groups.removeAt(groupIdx);
+      if (groups.isEmpty) {
+        _groupsByPeer.remove(peerId);
+        unawaited(_storage.deleteMessageGroups(peerId));
+      } else {
+        unawaited(_storage.saveMessageGroups(peerId, groups));
+      }
+    }
+
+    if (_activeGroupIdByPeer[peerId] == groupId) {
+      _activeGroupIdByPeer.remove(peerId);
+    }
+
+    _updatePeerPreviewFromTail(peerId);
+    _syncWaitingReconnectTimer();
+    _syncTaskbarProgress();
+    unawaited(_persistKnownPeers());
+    _emitToast(l10n.messageGroupDeletedToast(displayName));
+  }
+
+  void _ensureGroupForMessage(ChatMessage msg, {bool persist = true}) {
+    if (!msg.hasGroup) return;
+    final gid = msg.groupId!;
+    final list = _groupsByPeer.putIfAbsent(msg.peerId, () => <MessageGroup>[]);
+    final idx = list.indexWhere((g) => g.id == gid);
+    if (idx >= 0) {
+      final existing = list[idx];
+      if (msg.timestamp.isAfter(existing.updatedAt)) {
+        list[idx] = existing.copyWith(updatedAt: msg.timestamp);
+        if (persist) {
+          unawaited(_storage.saveMessageGroups(msg.peerId, list));
+        }
+      }
+      return;
+    }
+    final cleanName = sanitizeMessageGroupName(msg.groupName) ??
+        (gid.length > 8 ? gid.substring(0, 8) : gid);
+    list.add(
+      MessageGroup(
+        id: gid,
+        name: cleanName,
+        createdAt: msg.timestamp,
+        updatedAt: msg.timestamp,
+      ),
+    );
+    if (persist) {
+      unawaited(_storage.saveMessageGroups(msg.peerId, list));
+    }
+  }
+
+  ({String? groupId, String? groupName}) _resolveSendGroup(
+    String peerId,
+    String? explicitGroupId,
+  ) {
+    final gid = explicitGroupId ?? _activeGroupIdByPeer[peerId];
+    if (gid == null || gid.isEmpty) {
+      return (groupId: null, groupName: null);
+    }
+    final group = messageGroupById(peerId, gid);
+    if (group == null) {
+      return (groupId: null, groupName: null);
+    }
+    // Always transmit the shared group name, never the local-only display alias.
+    return (groupId: group.id, groupName: group.name);
+  }
+
   List<ChatMessage> messagesFor(String peerId) {
     return List.unmodifiable(_conversations[peerId] ?? const <ChatMessage>[]);
   }
@@ -741,6 +1038,7 @@ class AppController extends ChangeNotifier {
     final systemLocale = WidgetsBinding.instance.platformDispatcher.locale;
     _settings = await _storage.loadSettings(locale: systemLocale);
     _syncAppThemeLocale();
+    _syncDesktopTrayConfig();
     _tlsIdentity = await _storage.loadOrCreateTlsIdentity(
       commonName: _settings.alias,
     );
@@ -1120,6 +1418,17 @@ class AppController extends ChangeNotifier {
   Future<void> _ensureConversationLoaded(String peerId) async {
     if (_loadedConversations.contains(peerId)) return;
     _loadedConversations.add(peerId);
+    final loadedGroups = await _storage.loadMessageGroups(peerId);
+    if (loadedGroups.isNotEmpty) {
+      final groupList =
+          _groupsByPeer.putIfAbsent(peerId, () => <MessageGroup>[]);
+      final existingGroupIds = groupList.map((g) => g.id).toSet();
+      for (final g in loadedGroups) {
+        if (existingGroupIds.add(g.id)) {
+          groupList.add(g);
+        }
+      }
+    }
     final loaded = await _storage.loadMessages(peerId);
     final current = _conversations[peerId];
     if (current == null || current.isEmpty) {
@@ -1133,6 +1442,11 @@ class AppController extends ChangeNotifier {
       _conversations[peerId] = merged;
     }
     final allMessages = _conversations[peerId];
+    if (allMessages != null) {
+      for (final msg in allMessages) {
+        _ensureGroupForMessage(msg, persist: false);
+      }
+    }
     final peer = _peers[peerId];
     if (allMessages != null && allMessages.isNotEmpty && peer != null) {
       if (peer.lastMessageTime == null) {
@@ -1209,6 +1523,7 @@ class AppController extends ChangeNotifier {
       list.removeAt(idx);
       list.add(message);
     }
+    _ensureGroupForMessage(message);
 
     final peer = _peers[message.peerId];
     if (peer != null) {
@@ -1968,7 +2283,11 @@ class AppController extends ChangeNotifier {
     _emitToast(l10n.trustedClearedToast);
   }
 
-  Future<void> sendText(PeerDevice peer, String rawText) async {
+  Future<void> sendText(
+    PeerDevice peer,
+    String rawText, {
+    String? groupId,
+  }) async {
     final freshPeer = _peers[peer.id] ?? peer;
     if (freshPeer.certificateMismatch) {
       _emitToast(l10n.certificateChangedSendWarning);
@@ -1978,6 +2297,7 @@ class AppController extends ChangeNotifier {
     if (text.isEmpty) return;
     _sessionApprovedPeerIds.add(freshPeer.id);
 
+    final groupMeta = _resolveSendGroup(freshPeer.id, groupId);
     final offline = _isPeerOfflineForSend(freshPeer);
     final message = ChatMessage(
       id: _uuid.v4(),
@@ -1987,6 +2307,8 @@ class AppController extends ChangeNotifier {
       timestamp: DateTime.now(),
       status: offline ? MessageStatus.waitingOnline : MessageStatus.sending,
       text: text,
+      groupId: groupMeta.groupId,
+      groupName: groupMeta.groupName,
     );
     _appendMessage(message);
 
@@ -2197,8 +2519,10 @@ class AppController extends ChangeNotifier {
 
   ChatMessage _createOutgoingFileMessage(
     PeerDevice peer,
-    PickedLocalFile file,
-  ) {
+    PickedLocalFile file, {
+    String? groupId,
+    String? groupName,
+  }) {
     final isImage =
         file.mimeType.startsWith('image/') || isImageFileName(file.name);
     return ChatMessage(
@@ -2214,6 +2538,8 @@ class AppController extends ChangeNotifier {
       mimeType: file.mimeType,
       localPath: file.path,
       downloadToken: _uuid.v4(),
+      groupId: groupId,
+      groupName: groupName,
     );
   }
 
@@ -2242,6 +2568,7 @@ class AppController extends ChangeNotifier {
     PeerDevice peer, {
     String text = '',
     List<PickedLocalFile>? files,
+    String? groupId,
   }) async {
     final freshPeer = _peers[peer.id] ?? peer;
     if (freshPeer.certificateMismatch) {
@@ -2262,28 +2589,40 @@ class AppController extends ChangeNotifier {
 
     _sessionApprovedPeerIds.add(freshPeer.id);
     if (filesToSend.isNotEmpty) {
-      await sendPickedFiles(freshPeer, filesToSend);
+      await sendPickedFiles(freshPeer, filesToSend, groupId: groupId);
     }
     if (trimmed.isNotEmpty) {
-      await sendText(freshPeer, trimmed);
+      await sendText(freshPeer, trimmed, groupId: groupId);
     }
   }
 
   Future<void> sendPickedFiles(
     PeerDevice peer,
-    List<PickedLocalFile> files,
-  ) async {
+    List<PickedLocalFile> files, {
+    String? groupId,
+  }) async {
     final freshPeer = _peers[peer.id] ?? peer;
     if (freshPeer.certificateMismatch) {
       _emitToast(l10n.certificateChangedSendWarning);
       return;
     }
     _sessionApprovedPeerIds.add(freshPeer.id);
+    final groupMeta = _resolveSendGroup(freshPeer.id, groupId);
     final offline = _isPeerOfflineForSend(freshPeer);
     final engine = _engine;
     for (final file in files) {
-      final base = engine?.createOutgoingFileMessage(freshPeer, file) ??
-          _createOutgoingFileMessage(freshPeer, file);
+      final base = engine?.createOutgoingFileMessage(
+            freshPeer,
+            file,
+            groupId: groupMeta.groupId,
+            groupName: groupMeta.groupName,
+          ) ??
+          _createOutgoingFileMessage(
+            freshPeer,
+            file,
+            groupId: groupMeta.groupId,
+            groupName: groupMeta.groupName,
+          );
       final message = offline
           ? base.copyWith(status: MessageStatus.waitingOnline)
           : base;
@@ -2347,7 +2686,8 @@ class AppController extends ChangeNotifier {
         isPeerWhitelisted(peer.id) ||
         (peer.localAlias?.trim().isNotEmpty ?? false) ||
         peer.lastMessageTime != null ||
-        (_conversations[peer.id]?.isNotEmpty ?? false);
+        (_conversations[peer.id]?.isNotEmpty ?? false) ||
+        (_groupsByPeer[peer.id]?.isNotEmpty ?? false);
   }
 
   /// Sets or clears a local-only display remark for [peerId] without syncing remotely.
@@ -2394,6 +2734,9 @@ class AppController extends ChangeNotifier {
 
   Future<void> clearChatHistory(String peerId) async {
     _conversations[peerId] = [];
+    _groupsByPeer.remove(peerId);
+    _activeGroupIdByPeer.remove(peerId);
+    _chatViewModeByPeer.remove(peerId);
     final peer = _peers[peerId];
     if (peer != null) {
       _peers[peerId] = peer.copyWith(clearPreview: true, unreadCount: 0);
@@ -2401,6 +2744,7 @@ class AppController extends ChangeNotifier {
       await _persistKnownPeers();
     }
     await _storage.deleteMessages(peerId);
+    await _storage.deleteMessageGroups(peerId);
     notifyListeners();
   }
 
@@ -2429,8 +2773,14 @@ class AppController extends ChangeNotifier {
     final portChanged = next.port != _settings.port;
     final saveDirChanged = next.saveDirectory != _settings.saveDirectory;
     final aliasChanged = next.alias != _settings.alias;
+    final trayChanged =
+        next.minimizeToTrayOnClose != _settings.minimizeToTrayOnClose ||
+            next.localeCode != _settings.localeCode;
     _settings = next;
     _syncAppThemeLocale();
+    if (trayChanged) {
+      _syncDesktopTrayConfig();
+    }
     notifyListeners();
     await _storage.saveSettings(next);
 
@@ -2478,6 +2828,7 @@ class AppController extends ChangeNotifier {
     _dropSub?.cancel();
     _shareSub?.cancel();
     _notificationActionSub?.cancel();
+    _windowVisSub?.cancel();
     _taskbarErrorResetTimer?.cancel();
     _waitingReconnectTimer?.cancel();
     _waitingFilePayloads.clear();

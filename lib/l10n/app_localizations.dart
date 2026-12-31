@@ -210,6 +210,7 @@ class AppLocalizations {
   String get statusOffline => _t('statusOffline');
   String get preparingFiles => _t('preparingFiles');
   String get composerPlaceholder => _t('composerPlaceholder');
+  String get composerPlaceholderMobile => _t('composerPlaceholderMobile');
   String get composerPlaceholderMismatch => _t('composerPlaceholderMismatch');
   String get paste => _t('paste');
   String get emptyChatTitle => _t('emptyChatTitle');
@@ -417,6 +418,8 @@ class AppLocalizations {
   String get attachFiles => _t('attachFiles');
   String get send => _t('send');
   String get composerPlaceholderWithFiles => _t('composerPlaceholderWithFiles');
+  String get composerPlaceholderWithFilesMobile =>
+      _t('composerPlaceholderWithFilesMobile');
   String stagedFilesSummary(int count, String size) =>
       _t('stagedFilesSummary', {'count': '$count', 'size': size});
   String get removeAttachment => _t('removeAttachment');
@@ -447,6 +450,44 @@ class AppLocalizations {
   String get cancelAllWaiting => _t('cancelAllWaiting');
   String queuedUntilOnlineToast(String name) =>
       _t('queuedUntilOnlineToast', {'name': name});
+  String get chatViewAllMessages => _t('chatViewAllMessages');
+  String get chatViewMessageGroups => _t('chatViewMessageGroups');
+  String get newMessageGroup => _t('newMessageGroup');
+  String get createMessageGroupTitle => _t('createMessageGroupTitle');
+  String get messageGroupNameHint => _t('messageGroupNameHint');
+  String get messageGroupNameEmptyError => _t('messageGroupNameEmptyError');
+  String get create => _t('create');
+  String get noMessageGroupsTitle => _t('noMessageGroupsTitle');
+  String get noMessageGroupsSubtitle => _t('noMessageGroupsSubtitle');
+  String get backToMessageGroups => _t('backToMessageGroups');
+  String currentMessageGroupLabel(String name) =>
+      _t('currentMessageGroupLabel', {'name': name});
+  String groupMessageCount(int count) =>
+      _t('groupMessageCount', {'count': '$count'});
+  String get groupNoMessagesYet => _t('groupNoMessagesYet');
+  String get renameMessageGroupLocal => _t('renameMessageGroupLocal');
+  String get messageGroupLocalRenameHint => _t('messageGroupLocalRenameHint');
+  String get messageGroupRenamedToast => _t('messageGroupRenamedToast');
+  String get deleteMessageGroup => _t('deleteMessageGroup');
+  String deleteMessageGroupConfirmTitle(String name) =>
+      _t('deleteMessageGroupConfirmTitle', {'name': name});
+  String deleteMessageGroupConfirmBody(int count) =>
+      _t('deleteMessageGroupConfirmBody', {'count': '$count'});
+  String messageGroupDeletedToast(String name) =>
+      _t('messageGroupDeletedToast', {'name': name});
+  String composerPlaceholderInGroup(String name) =>
+      _t('composerPlaceholderInGroup', {'name': name});
+  String incomingGroupLabel(String name) =>
+      _t('incomingGroupLabel', {'name': name});
+  String loadOlderMessages(int count) =>
+      _t('loadOlderMessages', {'count': '$count'});
+  String get emptyGroupChatTitle => _t('emptyGroupChatTitle');
+  String get emptyGroupChatSubtitle => _t('emptyGroupChatSubtitle');
+  String get settingMinimizeToTray => _t('settingMinimizeToTray');
+  String get settingMinimizeToTraySubtitle =>
+      _t('settingMinimizeToTraySubtitle');
+  String get trayShowWindow => _t('trayShowWindow');
+  String get trayQuit => _t('trayQuit');
 }
 
 class _AppLocalizationsDelegate

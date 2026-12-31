@@ -11,6 +11,7 @@ import '../../core/tls_certificate.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/chat_message.dart';
 import '../../models/device.dart';
+import '../../models/message_group.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
 import 'peer_context_menu.dart';
@@ -33,6 +34,8 @@ class ChatPane extends StatefulWidget {
 }
 
 class _ChatPaneState extends State<ChatPane> {
+  static const int _pageSize = AppController.defaultMessagePageSize;
+
   final _inputController = TextEditingController();
   final _scrollController = ScrollController();
   late final FocusNode _inputFocusNode;
@@ -40,9 +43,30 @@ class _ChatPaneState extends State<ChatPane> {
   int _lastStagedCount = 0;
   int _syncedDraftRevision = 0;
   bool _globalEnterRegistered = false;
+  int _visibleLimit = _pageSize;
+  String _scopeKey = '';
+  bool _currentHasMore = false;
+  bool _loadingMoreScheduled = false;
 
   void _syncDraftToController() {
     widget.controller.setDraftText(widget.peer.id, _inputController.text);
+  }
+
+  void _handleScrollForPagination() {
+    if (!_scrollController.hasClients ||
+        !_currentHasMore ||
+        _loadingMoreScheduled) {
+      return;
+    }
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 160) {
+      _loadingMoreScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadingMoreScheduled = false;
+        if (!mounted || !_currentHasMore) return;
+        setState(() => _visibleLimit += _pageSize);
+      });
+    }
   }
 
   @override
@@ -52,6 +76,7 @@ class _ChatPaneState extends State<ChatPane> {
     _syncedDraftRevision = widget.controller.draftRevisionFor(widget.peer.id);
     _lastStagedCount = widget.controller.stagedFilesFor(widget.peer.id).length;
     _inputController.addListener(_syncDraftToController);
+    _scrollController.addListener(_handleScrollForPagination);
     if (widget.controller.platformBridge.isDesktop) {
       HardwareKeyboard.instance.addHandler(_handleGlobalEnterKey);
       _globalEnterRegistered = true;
@@ -102,13 +127,7 @@ class _ChatPaneState extends State<ChatPane> {
         HardwareKeyboard.instance.isMetaPressed) {
       return false;
     }
-    if (!mounted ||
-        widget.peer.certificateMismatch ||
-        _inputFocusNode.hasFocus) {
-      return false;
-    }
-    final route = ModalRoute.of(context);
-    if (route != null && !route.isCurrent) {
+    if (!_mountedForSend()) {
       return false;
     }
     final focusContext = FocusManager.instance.primaryFocus?.context;
@@ -125,12 +144,31 @@ class _ChatPaneState extends State<ChatPane> {
     return true;
   }
 
+  bool _mountedForSend() {
+    if (!mounted ||
+        widget.peer.certificateMismatch ||
+        _inputFocusNode.hasFocus) {
+      return false;
+    }
+    final viewMode = widget.controller.chatViewModeFor(widget.peer.id);
+    final activeGroup = widget.controller.activeGroupFor(widget.peer.id);
+    if (viewMode == ChatViewMode.groups && activeGroup == null) {
+      return false;
+    }
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      return false;
+    }
+    return true;
+  }
+
   @override
   void dispose() {
     if (_globalEnterRegistered) {
       HardwareKeyboard.instance.removeHandler(_handleGlobalEnterKey);
       _globalEnterRegistered = false;
     }
+    _scrollController.removeListener(_handleScrollForPagination);
     _inputController.removeListener(_syncDraftToController);
     _inputFocusNode.dispose();
     _inputController.dispose();
@@ -290,12 +328,102 @@ class _ChatPaneState extends State<ChatPane> {
     );
   }
 
+  Future<void> _showCreateGroupDialog() async {
+    final l10n = context.l10n;
+    final createdName = await showDialog<String>(
+      context: context,
+      builder: (_) => _MessageGroupNameDialog(
+        title: l10n.createMessageGroupTitle,
+        hintText: l10n.messageGroupNameHint,
+        emptyErrorText: l10n.messageGroupNameEmptyError,
+        confirmLabel: l10n.create,
+      ),
+    );
+    if (createdName == null || !mounted) return;
+    widget.controller.createMessageGroup(widget.peer.id, createdName);
+  }
+
+  Future<void> _showRenameGroupDialog(MessageGroup group) async {
+    final l10n = context.l10n;
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (_) => _MessageGroupNameDialog(
+        title: l10n.renameMessageGroupLocal,
+        initialText: group.displayName,
+        hintText: l10n.messageGroupNameHint,
+        helperText: l10n.messageGroupLocalRenameHint,
+        emptyErrorText: l10n.messageGroupNameEmptyError,
+        confirmLabel: l10n.save,
+      ),
+    );
+    if (newName == null || !mounted) return;
+    await widget.controller.renameMessageGroupLocally(
+      widget.peer.id,
+      group.id,
+      newName,
+    );
+  }
+
+  Future<void> _showDeleteGroupDialog(
+    MessageGroup group,
+    int messageCount,
+  ) async {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text(l10n.deleteMessageGroupConfirmTitle(group.displayName)),
+        content: Text(l10n.deleteMessageGroupConfirmBody(messageCount)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: theme.colorScheme.error,
+              foregroundColor: theme.colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: Text(l10n.deleteMessageGroup),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await widget.controller.deleteMessageGroup(widget.peer.id, group.id);
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final colors = context.zyColors;
     final theme = Theme.of(context);
-    final messages = widget.controller.messagesFor(widget.peer.id);
+    final viewMode = widget.controller.chatViewModeFor(widget.peer.id);
+    final activeGroup = widget.controller.activeGroupFor(widget.peer.id);
+    final activeGroupId = activeGroup?.id;
+    final isShowingGroupList =
+        viewMode == ChatViewMode.groups && activeGroup == null;
+    final groupSummaries =
+        widget.controller.messageGroupSummariesFor(widget.peer.id);
+    final nextScopeKey = '${widget.peer.id}|${activeGroupId ?? '__all__'}';
+    if (nextScopeKey != _scopeKey) {
+      _scopeKey = nextScopeKey;
+      _visibleLimit = _pageSize;
+      _lastCount = 0;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollController.hasClients) return;
+        _scrollController.jumpTo(0);
+      });
+    }
+    final paged = widget.controller.pagedMessagesFor(
+      widget.peer.id,
+      groupId: activeGroupId,
+      limit: _visibleLimit,
+    );
+    final messages = paged.items;
+    _currentHasMore = paged.hasMore;
     final stagedFiles = widget.controller.stagedFilesFor(widget.peer.id);
     final draftRev = widget.controller.draftRevisionFor(widget.peer.id);
     if (draftRev != _syncedDraftRevision) {
@@ -307,9 +435,15 @@ class _ChatPaneState extends State<ChatPane> {
       );
     }
 
-    if (messages.length != _lastCount) {
-      _lastCount = messages.length;
-      _scrollToBottom();
+    if (paged.totalCount > _lastCount) {
+      final nearBottom =
+          !_scrollController.hasClients || _scrollController.offset < 120;
+      _lastCount = paged.totalCount;
+      if (nearBottom) {
+        _scrollToBottom();
+      }
+    } else if (paged.totalCount != _lastCount) {
+      _lastCount = paged.totalCount;
     }
     if (stagedFiles.length > _lastStagedCount &&
         widget.controller.platformBridge.isDesktop &&
@@ -492,6 +626,37 @@ class _ChatPaneState extends State<ChatPane> {
             ),
           ),
         ),
+        // View mode switcher & historical message groups strip
+        _ChatGroupHeaderBar(
+          viewMode: viewMode,
+          activeGroup: activeGroup,
+          groupSummaries: groupSummaries,
+          activeGroupMessageCount: paged.totalCount,
+          onSelectAllMessages: () => widget.controller.setChatViewMode(
+            widget.peer.id,
+            ChatViewMode.allMessages,
+          ),
+          onSelectGroupsView: () => widget.controller.setChatViewMode(
+            widget.peer.id,
+            ChatViewMode.groups,
+          ),
+          onEnterGroup: (groupId) =>
+              widget.controller.enterMessageGroup(widget.peer.id, groupId),
+          onExitGroup: () => widget.controller.exitMessageGroup(widget.peer.id),
+          onCreateGroup: _showCreateGroupDialog,
+          onRenameActiveGroup: () {
+            if (activeGroup != null) {
+              unawaited(_showRenameGroupDialog(activeGroup));
+            }
+          },
+          onDeleteActiveGroup: () {
+            if (activeGroup != null) {
+              unawaited(
+                _showDeleteGroupDialog(activeGroup, paged.totalCount),
+              );
+            }
+          },
+        ),
         // Certificate mismatch warning banner
         if (widget.peer.certificateMismatch)
           Container(
@@ -524,7 +689,21 @@ class _ChatPaneState extends State<ChatPane> {
               ],
             ),
           ),
-        // Messages
+        // Group list or paginated messages
+        if (isShowingGroupList)
+          Expanded(
+            child: _MessageGroupListView(
+              summaries: groupSummaries,
+              onCreateGroup: _showCreateGroupDialog,
+              onOpenGroup: (groupId) =>
+                  widget.controller.enterMessageGroup(widget.peer.id, groupId),
+              onRenameGroup: (group) => unawaited(_showRenameGroupDialog(group)),
+              onDeleteGroup: (summary) => unawaited(
+                _showDeleteGroupDialog(summary.group, summary.messageCount),
+              ),
+            ),
+          )
+        else ...[
         Expanded(
           child: messages.isEmpty
               ? Center(
@@ -534,13 +713,17 @@ class _ChatPaneState extends State<ChatPane> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          Icons.chat_bubble_outline_rounded,
+                          activeGroup != null
+                              ? Icons.folder_open_rounded
+                              : Icons.chat_bubble_outline_rounded,
                           size: 40,
                           color: colors.mutedText.withValues(alpha: 0.6),
                         ),
                         const SizedBox(height: 10),
                         Text(
-                          l10n.emptyChatTitle,
+                          activeGroup != null
+                              ? l10n.emptyGroupChatTitle
+                              : l10n.emptyChatTitle,
                           style: const TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
@@ -548,7 +731,9 @@ class _ChatPaneState extends State<ChatPane> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          l10n.emptyChatSubtitle,
+                          activeGroup != null
+                              ? l10n.emptyGroupChatSubtitle
+                              : l10n.emptyChatSubtitle,
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 13,
@@ -566,9 +751,37 @@ class _ChatPaneState extends State<ChatPane> {
                     horizontal: 16,
                     vertical: 14,
                   ),
-                  itemCount: messages.length,
+                  itemCount: messages.length + (paged.hasMore ? 1 : 0),
                   itemBuilder: (context, index) {
+                    if (index == messages.length) {
+                      final remaining = paged.totalCount - messages.length;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Center(
+                          child: TextButton.icon(
+                            onPressed: () {
+                              setState(() => _visibleLimit += _pageSize);
+                            },
+                            icon: const Icon(Icons.history_rounded, size: 16),
+                            label: Text(l10n.loadOlderMessages(remaining)),
+                          ),
+                        ),
+                      );
+                    }
                     final msg = messages[messages.length - 1 - index];
+                    final showGroupBadge =
+                        activeGroupId == null && msg.hasGroup;
+                    final badgeLabel = showGroupBadge
+                        ? widget.controller.groupDisplayNameFor(
+                            msg.peerId,
+                            msg.groupId,
+                            fallbackName: msg.groupName,
+                          )
+                        : null;
+                    final onTapGroup = showGroupBadge
+                        ? () => widget.controller
+                            .enterMessageGroup(msg.peerId, msg.groupId!)
+                        : null;
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: msg.isRecalled
@@ -581,10 +794,14 @@ class _ChatPaneState extends State<ChatPane> {
                               ? _TextBubble(
                                   message: msg,
                                   controller: widget.controller,
+                                  groupBadgeLabel: badgeLabel,
+                                  onTapGroup: onTapGroup,
                                 )
                               : _FileTransferCard(
                                   message: msg,
                                   controller: widget.controller,
+                                  groupBadgeLabel: badgeLabel,
+                                  onTapGroup: onTapGroup,
                                 )),
                     );
                   },
@@ -702,83 +919,173 @@ class _ChatPaneState extends State<ChatPane> {
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      IconButton(
-                        tooltip: l10n.attachFiles,
-                        constraints:
-                            const BoxConstraints(minWidth: 44, minHeight: 44),
-                        onPressed: widget.peer.certificateMismatch
-                            ? null
-                            : () => widget.controller
-                                .pickAndStageFiles(widget.peer),
-                        icon: const Icon(Icons.attach_file_rounded),
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: TextField(
-                          controller: _inputController,
-                          focusNode: _inputFocusNode,
-                          enabled: !widget.peer.certificateMismatch,
-                          minLines: 1,
-                          maxLines: 5,
-                          textInputAction: TextInputAction.newline,
-                          contextMenuBuilder: (context, editableTextState) {
-                            final items = List<ContextMenuButtonItem>.from(
-                              editableTextState.contextMenuButtonItems,
-                            );
-                            final pasteIndex = items.indexWhere(
-                              (item) =>
-                                  item.type == ContextMenuButtonType.paste,
-                            );
-                            final customPaste = ContextMenuButtonItem(
-                              type: ContextMenuButtonType.paste,
-                              label: l10n.paste,
-                              onPressed: () {
-                                ContextMenuController.removeAny();
-                                unawaited(_handleComposerPaste());
-                              },
-                            );
-                            if (pasteIndex >= 0) {
-                              items[pasteIndex] = customPaste;
-                            } else {
-                              items.add(customPaste);
-                            }
-                            return AdaptiveTextSelectionToolbar.buttonItems(
-                              anchors: editableTextState.contextMenuAnchors,
-                              buttonItems: items,
-                            );
-                          },
-                          decoration: InputDecoration(
-                            hintText: widget.peer.certificateMismatch
-                                ? l10n.composerPlaceholderMismatch
-                                : (stagedFiles.isNotEmpty
-                                    ? l10n.composerPlaceholderWithFiles
-                                    : l10n.composerPlaceholder),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 11,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
                       SizedBox(
                         width: 44,
                         height: 44,
-                        child: Tooltip(
-                          message: l10n.send,
-                          child: FilledButton(
-                            style: FilledButton.styleFrom(
-                              padding: EdgeInsets.zero,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
+                        child: IconButton(
+                          tooltip: l10n.attachFiles,
+                          style: IconButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            minimumSize: const Size(44, 44),
+                            fixedSize: const Size(44, 44),
+                            visualDensity: VisualDensity.standard,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: widget.peer.certificateMismatch
+                              ? null
+                              : () => widget.controller
+                                  .pickAndStageFiles(widget.peer),
+                          icon: const Icon(Icons.attach_file_rounded),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: ListenableBuilder(
+                          listenable: _inputFocusNode,
+                          builder: (context, _) {
+                            final hasFocus = _inputFocusNode.hasFocus;
+                            return GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: widget.peer.certificateMismatch
+                                  ? null
+                                  : () => _inputFocusNode.requestFocus(),
+                              child: Container(
+                                key: const ValueKey('composer_input_box'),
+                                constraints:
+                                    const BoxConstraints(minHeight: 44),
+                                alignment: AlignmentDirectional.centerStart,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: colors.mutedSurface,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: hasFocus
+                                        ? theme.colorScheme.primary
+                                        : colors.surfaceBorder,
+                                    width: hasFocus ? 1.5 : 1.0,
+                                  ),
+                                ),
+                                child: TextField(
+                                  controller: _inputController,
+                                  focusNode: _inputFocusNode,
+                                  enabled: !widget.peer.certificateMismatch,
+                                  minLines: 1,
+                                  maxLines: 5,
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    height: 1.38,
+                                  ),
+                                  strutStyle: const StrutStyle(
+                                    fontSize: 14.5,
+                                    height: 1.38,
+                                    forceStrutHeight: true,
+                                  ),
+                                  textInputAction: TextInputAction.newline,
+                                  contextMenuBuilder:
+                                      (context, editableTextState) {
+                                    final items =
+                                        List<ContextMenuButtonItem>.from(
+                                      editableTextState.contextMenuButtonItems,
+                                    );
+                                    final pasteIndex = items.indexWhere(
+                                      (item) =>
+                                          item.type ==
+                                          ContextMenuButtonType.paste,
+                                    );
+                                    final customPaste = ContextMenuButtonItem(
+                                      type: ContextMenuButtonType.paste,
+                                      label: l10n.paste,
+                                      onPressed: () {
+                                        ContextMenuController.removeAny();
+                                        unawaited(_handleComposerPaste());
+                                      },
+                                    );
+                                    if (pasteIndex >= 0) {
+                                      items[pasteIndex] = customPaste;
+                                    } else {
+                                      items.add(customPaste);
+                                    }
+                                    return AdaptiveTextSelectionToolbar
+                                        .buttonItems(
+                                      anchors:
+                                          editableTextState.contextMenuAnchors,
+                                      buttonItems: items,
+                                    );
+                                  },
+                                  decoration: InputDecoration(
+                                    isCollapsed: true,
+                                    filled: false,
+                                    border: InputBorder.none,
+                                    enabledBorder: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
+                                    disabledBorder: InputBorder.none,
+                                    contentPadding: EdgeInsets.zero,
+                                    hintText: widget.peer.certificateMismatch
+                                        ? l10n.composerPlaceholderMismatch
+                                        : (stagedFiles.isNotEmpty
+                                            ? (widget.controller.platformBridge
+                                                    .isDesktop
+                                                ? l10n
+                                                    .composerPlaceholderWithFiles
+                                                : l10n
+                                                    .composerPlaceholderWithFilesMobile)
+                                            : (activeGroup != null
+                                                ? l10n
+                                                    .composerPlaceholderInGroup(
+                                                    activeGroup.displayName,
+                                                  )
+                                                : (widget.controller
+                                                        .platformBridge
+                                                        .isDesktop
+                                                    ? l10n.composerPlaceholder
+                                                    : l10n
+                                                        .composerPlaceholderMobile))),
+                                    hintStyle:
+                                        TextStyle(color: colors.mutedText),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _inputController,
+                        builder: (context, value, _) {
+                          final canSend = !widget.peer.certificateMismatch &&
+                              (value.text.trim().isNotEmpty ||
+                                  stagedFiles.isNotEmpty);
+                          return SizedBox(
+                            width: 44,
+                            height: 44,
+                            child: Tooltip(
+                              message: l10n.send,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  padding: EdgeInsets.zero,
+                                  minimumSize: const Size(44, 44),
+                                  fixedSize: const Size(44, 44),
+                                  visualDensity: VisualDensity.standard,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  disabledBackgroundColor: colors.mutedSurface,
+                                  disabledForegroundColor: colors.mutedText
+                                      .withValues(alpha: 0.45),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                onPressed: canSend ? _sendComposed : null,
+                                child:
+                                    const Icon(Icons.send_rounded, size: 20),
                               ),
                             ),
-                            onPressed: widget.peer.certificateMismatch
-                                ? null
-                                : _sendComposed,
-                            child: const Icon(Icons.send_rounded, size: 20),
-                          ),
-                        ),
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -787,7 +1094,743 @@ class _ChatPaneState extends State<ChatPane> {
             ),
           ),
         ),
+        ],
       ],
+    );
+  }
+}
+
+class _ChatGroupHeaderBar extends StatelessWidget {
+  const _ChatGroupHeaderBar({
+    required this.viewMode,
+    required this.activeGroup,
+    required this.groupSummaries,
+    required this.activeGroupMessageCount,
+    required this.onSelectAllMessages,
+    required this.onSelectGroupsView,
+    required this.onEnterGroup,
+    required this.onExitGroup,
+    required this.onCreateGroup,
+    required this.onRenameActiveGroup,
+    required this.onDeleteActiveGroup,
+  });
+
+  final ChatViewMode viewMode;
+  final MessageGroup? activeGroup;
+  final List<MessageGroupSummary> groupSummaries;
+  final int activeGroupMessageCount;
+  final VoidCallback onSelectAllMessages;
+  final VoidCallback onSelectGroupsView;
+  final ValueChanged<String> onEnterGroup;
+  final VoidCallback onExitGroup;
+  final VoidCallback onCreateGroup;
+  final VoidCallback onRenameActiveGroup;
+  final VoidCallback onDeleteActiveGroup;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final colors = context.zyColors;
+    final theme = Theme.of(context);
+    final isAllSelected =
+        viewMode == ChatViewMode.allMessages && activeGroup == null;
+    final isGroupsSelected = viewMode == ChatViewMode.groups;
+    final groupTabLabel = groupSummaries.isEmpty
+        ? l10n.chatViewMessageGroups
+        : '${l10n.chatViewMessageGroups} (${groupSummaries.length})';
+
+    return Material(
+      color: theme.colorScheme.surface,
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: colors.surfaceBorder)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 360;
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          height: 36,
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: colors.mutedSurface,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: colors.surfaceBorder),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _ChatViewModePill(
+                                  label: l10n.chatViewAllMessages,
+                                  selected: isAllSelected,
+                                  onTap: onSelectAllMessages,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: _ChatViewModePill(
+                                  label: groupTabLabel,
+                                  selected: isGroupsSelected,
+                                  onTap: onSelectGroupsView,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      if (compact)
+                        SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: IconButton.outlined(
+                            tooltip: l10n.newMessageGroup,
+                            style: IconButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              minimumSize: const Size(36, 36),
+                              fixedSize: const Size(36, 36),
+                              visualDensity: VisualDensity.standard,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              side: BorderSide(color: colors.surfaceBorder),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            onPressed: onCreateGroup,
+                            icon: const Icon(
+                              Icons.create_new_folder_outlined,
+                              size: 18,
+                            ),
+                          ),
+                        )
+                      else
+                        SizedBox(
+                          height: 36,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 36),
+                              fixedSize: const Size.fromHeight(36),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 11),
+                              visualDensity: VisualDensity.standard,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              side: BorderSide(color: colors.surfaceBorder),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            onPressed: onCreateGroup,
+                            icon: const Icon(
+                              Icons.create_new_folder_outlined,
+                              size: 16,
+                            ),
+                            label: Text(
+                              l10n.newMessageGroup,
+                              style: const TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            if (groupSummaries.isNotEmpty)
+              SizedBox(
+                height: 36,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  itemCount: groupSummaries.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 6),
+                  itemBuilder: (context, index) {
+                    final summary = groupSummaries[index];
+                    final selected = activeGroup?.id == summary.group.id;
+                    return Material(
+                      color: selected
+                          ? theme.colorScheme.primary.withValues(alpha: 0.14)
+                          : colors.mutedSurface,
+                      borderRadius: BorderRadius.circular(8),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => onEnterGroup(summary.group.id),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: selected
+                                  ? theme.colorScheme.primary
+                                      .withValues(alpha: 0.45)
+                                  : colors.surfaceBorder,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                selected
+                                    ? Icons.folder_open_rounded
+                                    : Icons.folder_outlined,
+                                size: 13,
+                                color: selected
+                                    ? theme.colorScheme.primary
+                                    : colors.mutedText,
+                              ),
+                              const SizedBox(width: 4),
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 140),
+                                child: Text(
+                                  summary.group.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: selected
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.onSurface,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '${summary.messageCount}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: selected
+                                      ? theme.colorScheme.primary
+                                      : colors.mutedText,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            if (activeGroup != null)
+              Container(
+                padding: const EdgeInsetsDirectional.fromSTEB(4, 5, 6, 5),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.08),
+                  border: Border(top: BorderSide(color: colors.surfaceBorder)),
+                ),
+                child: Row(
+                  children: [
+                    IconButton(
+                      tooltip: l10n.backToMessageGroups,
+                      visualDensity: VisualDensity.compact,
+                      constraints:
+                          const BoxConstraints(minWidth: 34, minHeight: 34),
+                      onPressed: onExitGroup,
+                      icon: Icon(
+                        Icons.arrow_back_rounded,
+                        size: 18,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                    Icon(
+                      Icons.folder_open_rounded,
+                      size: 16,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        l10n.currentMessageGroupLabel(activeGroup!.displayName),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surface,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: colors.surfaceBorder),
+                      ),
+                      child: Text(
+                        l10n.groupMessageCount(activeGroupMessageCount),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.mutedText,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: l10n.renameMessageGroupLocal,
+                      visualDensity: VisualDensity.compact,
+                      constraints:
+                          const BoxConstraints(minWidth: 32, minHeight: 32),
+                      onPressed: onRenameActiveGroup,
+                      icon: Icon(
+                        Icons.edit_outlined,
+                        size: 17,
+                        color: colors.mutedText,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: l10n.deleteMessageGroup,
+                      visualDensity: VisualDensity.compact,
+                      constraints:
+                          const BoxConstraints(minWidth: 32, minHeight: 32),
+                      onPressed: onDeleteActiveGroup,
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 17,
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ChatViewModePill extends StatelessWidget {
+  const _ChatViewModePill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = context.zyColors;
+    return Material(
+      color: selected ? theme.colorScheme.surface : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Container(
+          height: double.infinity,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: selected
+              ? BoxDecoration(
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: colors.surfaceBorder),
+                )
+              : null,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? theme.colorScheme.onSurface : colors.mutedText,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MessageGroupListView extends StatelessWidget {
+  const _MessageGroupListView({
+    required this.summaries,
+    required this.onCreateGroup,
+    required this.onOpenGroup,
+    required this.onRenameGroup,
+    required this.onDeleteGroup,
+  });
+
+  final List<MessageGroupSummary> summaries;
+  final VoidCallback onCreateGroup;
+  final ValueChanged<String> onOpenGroup;
+  final ValueChanged<MessageGroup> onRenameGroup;
+  final ValueChanged<MessageGroupSummary> onDeleteGroup;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final colors = context.zyColors;
+    final theme = Theme.of(context);
+
+    if (summaries.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.folder_copy_outlined,
+                size: 42,
+                color: colors.mutedText.withValues(alpha: 0.6),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                l10n.noMessageGroupsTitle,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                l10n.noMessageGroupsSubtitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: colors.mutedText),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: onCreateGroup,
+                icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                label: Text(l10n.newMessageGroup),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.all(14),
+      itemCount: summaries.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (context, index) {
+        final summary = summaries[index];
+        final latest = summary.latestMessage;
+        final preview = latest == null
+            ? l10n.groupNoMessagesYet
+            : (latest.isRecalled
+                ? l10n.recalledPreview
+                : latest.toPreviewText());
+        return Material(
+          color: theme.colorScheme.surface,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => onOpenGroup(summary.group.id),
+            child: Container(
+              padding: const EdgeInsetsDirectional.fromSTEB(12, 11, 6, 11),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: colors.surfaceBorder),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primary.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.folder_outlined,
+                      color: theme.colorScheme.primary,
+                      size: 21,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                summary.group.displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.mutedSurface,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                l10n.groupMessageCount(summary.messageCount),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: colors.mutedText,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: colors.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        formatMessageTime(summary.lastActivity),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.mutedText,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      PopupMenuButton<String>(
+                        tooltip: l10n.moreActions,
+                        padding: EdgeInsets.zero,
+                        constraints:
+                            const BoxConstraints(minWidth: 32, minHeight: 28),
+                        icon: Icon(
+                          Icons.more_horiz_rounded,
+                          size: 18,
+                          color: colors.mutedText,
+                        ),
+                        onSelected: (value) {
+                          if (value == 'rename') {
+                            onRenameGroup(summary.group);
+                          } else if (value == 'delete') {
+                            onDeleteGroup(summary);
+                          }
+                        },
+                        itemBuilder: (ctx) => [
+                          PopupMenuItem<String>(
+                            value: 'rename',
+                            child: Text(l10n.renameMessageGroupLocal),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'delete',
+                            child: Text(
+                              l10n.deleteMessageGroup,
+                              style:
+                                  TextStyle(color: theme.colorScheme.error),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _MessageGroupNameDialog extends StatefulWidget {
+  const _MessageGroupNameDialog({
+    required this.title,
+    required this.hintText,
+    required this.emptyErrorText,
+    required this.confirmLabel,
+    this.initialText = '',
+    this.helperText,
+  });
+
+  final String title;
+  final String hintText;
+  final String emptyErrorText;
+  final String confirmLabel;
+  final String initialText;
+  final String? helperText;
+
+  @override
+  State<_MessageGroupNameDialog> createState() =>
+      _MessageGroupNameDialogState();
+}
+
+class _MessageGroupNameDialogState extends State<_MessageGroupNameDialog> {
+  late final TextEditingController _textCtrl;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _textCtrl = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final clean = sanitizeMessageGroupName(_textCtrl.text);
+    if (clean == null) {
+      setState(() => _errorText = widget.emptyErrorText);
+      return;
+    }
+    Navigator.of(context).pop(clean);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return AlertDialog(
+      title: Text(widget.title),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _textCtrl,
+              autofocus: true,
+              maxLength: kMaxMessageGroupNameLength,
+              textInputAction: TextInputAction.done,
+              onChanged: (_) {
+                if (_errorText != null) {
+                  setState(() => _errorText = null);
+                }
+              },
+              onSubmitted: (_) => _submit(),
+              decoration: InputDecoration(
+                hintText: widget.hintText,
+                errorText: _errorText,
+              ),
+            ),
+            if (widget.helperText != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                widget.helperText!,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.zyColors.mutedText,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.cancel),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: Text(widget.confirmLabel),
+        ),
+      ],
+    );
+  }
+}
+
+class _MessageGroupTag extends StatelessWidget {
+  const _MessageGroupTag({
+    required this.label,
+    required this.onTap,
+    this.onDark = false,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+  final bool onDark;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.zyColors;
+    final theme = Theme.of(context);
+    final bg = onDark
+        ? Colors.white.withValues(alpha: 0.18)
+        : theme.colorScheme.primary.withValues(alpha: 0.1);
+    final fg = onDark ? Colors.white : theme.colorScheme.primary;
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(6),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.folder_outlined, size: 12, color: fg),
+              const SizedBox(width: 4),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 160),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: fg,
+                  ),
+                ),
+              ),
+              if (onTap != null) ...[
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 13,
+                  color: onDark ? Colors.white70 : colors.mutedText,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -796,10 +1839,14 @@ class _TextBubble extends StatelessWidget {
   const _TextBubble({
     required this.message,
     required this.controller,
+    this.groupBadgeLabel,
+    this.onTapGroup,
   });
 
   final ChatMessage message;
   final AppController controller;
+  final String? groupBadgeLabel;
+  final VoidCallback? onTapGroup;
 
   Future<void> _showTextContextMenu(
     BuildContext context,
@@ -903,6 +1950,14 @@ class _TextBubble extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (groupBadgeLabel != null && groupBadgeLabel!.isNotEmpty) ...[
+                  _MessageGroupTag(
+                    label: groupBadgeLabel!,
+                    onTap: onTapGroup,
+                    onDark: outgoing,
+                  ),
+                  const SizedBox(height: 6),
+                ],
                 SelectableText(
                   text,
                   style: TextStyle(fontSize: 15, color: fg, height: 1.42),
@@ -1360,10 +2415,14 @@ class _FileTransferCard extends StatelessWidget {
   const _FileTransferCard({
     required this.message,
     required this.controller,
+    this.groupBadgeLabel,
+    this.onTapGroup,
   });
 
   final ChatMessage message;
   final AppController controller;
+  final String? groupBadgeLabel;
+  final VoidCallback? onTapGroup;
 
   Future<void> _copyImage(BuildContext context) async {
     final l10n = context.l10n;
@@ -1691,6 +2750,14 @@ class _FileTransferCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (groupBadgeLabel != null &&
+                          groupBadgeLabel!.isNotEmpty) ...[
+                        _MessageGroupTag(
+                          label: groupBadgeLabel!,
+                          onTap: onTapGroup,
+                        ),
+                        const SizedBox(height: 8),
+                      ],
                       Row(
                         crossAxisAlignment: canResend
                             ? CrossAxisAlignment.end

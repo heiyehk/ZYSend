@@ -11,12 +11,47 @@ import 'package:zysend/main.dart';
 import 'package:zysend/models/app_settings.dart';
 import 'package:zysend/models/chat_message.dart';
 import 'package:zysend/models/device.dart';
+import 'package:zysend/models/message_group.dart';
 import 'package:zysend/services/discovery_service.dart';
+import 'package:zysend/services/storage_service.dart';
 import 'package:zysend/state/app_controller.dart';
 
 class _WindowsTestBridge extends PlatformBridge {
   @override
   bool get isWindows => true;
+}
+
+class _MobileTestBridge extends PlatformBridge {
+  @override
+  bool get isDesktop => false;
+
+  @override
+  bool get isAndroid => true;
+}
+
+class _DesktopTrayTestBridge extends PlatformBridge {
+  _DesktopTrayTestBridge({super.appDataDirOverride});
+
+  final List<({bool minimize, String tooltip, String showLabel, String quitLabel})>
+      trayCalls = [];
+
+  @override
+  bool get isDesktop => true;
+
+  @override
+  Future<void> configureTray({
+    required bool minimizeToTrayOnClose,
+    required String tooltip,
+    required String showLabel,
+    required String quitLabel,
+  }) async {
+    trayCalls.add((
+      minimize: minimizeToTrayOnClose,
+      tooltip: tooltip,
+      showLabel: showLabel,
+      quitLabel: quitLabel,
+    ));
+  }
 }
 
 class _FakePasteBridge extends PlatformBridge {
@@ -430,6 +465,7 @@ void main() {
 
     // Type another message and tap send button.
     await tester.enterText(input, '按钮发送测试');
+    await tester.pump();
     await tester.tap(find.byIcon(Icons.send_rounded));
     await tester.pumpAndSettle();
 
@@ -812,7 +848,7 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
 
-    expect(find.text('ZYSend v0.0.7'), findsOneWidget);
+    expect(find.text('ZYSend v0.0.8'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('完全免费且开源 · 暂未上架任何应用商店'), findsOneWidget);
     expect(find.text('github.com/heiyehk/ZYSend'), findsOneWidget);
@@ -1346,6 +1382,572 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.waitingOnlineCountFor(peer.id), 0);
     expect(find.textContaining('对方当前离线'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'message groups support length cap, isolation, local rename, reply, and delete',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final peerA = PeerDevice(
+      id: 'peer-grp-a',
+      alias: '设备 A',
+      platform: DevicePlatform.android,
+      ip: '192.168.0.10',
+      port: 53318,
+      discoverySource: DiscoverySource.multicast,
+      isOnline: false,
+      isConnected: false,
+      isPinned: true,
+      lastSeen: DateTime(2026, 12, 31, 18, 0),
+    );
+    final peerB = PeerDevice(
+      id: 'peer-grp-b',
+      alias: '设备 B',
+      platform: DevicePlatform.windows,
+      ip: '192.168.0.20',
+      port: 53318,
+      discoverySource: DiscoverySource.multicast,
+      isOnline: false,
+      isConnected: false,
+      isPinned: true,
+      lastSeen: DateTime(2026, 12, 31, 18, 1),
+    );
+    final controller = AppController.forTesting(
+      settings: const AppSettings(
+        deviceId: 'self-grp',
+        alias: 'Self-PC',
+        port: 53318,
+        localeCode: 'zh',
+      ),
+      interfaces: const [],
+      peers: [peerA, peerB],
+    );
+
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Send a default ungrouped message.
+    await tester.enterText(find.byType(TextField), '默认消息');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    expect(controller.messagesFor(peerA.id).single.groupId, isNull);
+
+    // Create a group with name exceeding kMaxMessageGroupNameLength (24 chars).
+    await tester.tap(find.text('新建组'));
+    await tester.pumpAndSettle();
+    final longName = '一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳';
+    expect(longName.runes.length > kMaxMessageGroupNameLength, isTrue);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      longName,
+    );
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+
+    final createdGroup = controller.messageGroupsFor(peerA.id).single;
+    expect(createdGroup.name.runes.length, kMaxMessageGroupNameLength);
+    expect(
+      find.text('当前消息组：${createdGroup.displayName}'),
+      findsOneWidget,
+    );
+
+    // Peer B must not see Peer A's message group.
+    expect(controller.messageGroupsFor(peerB.id), isEmpty);
+
+    // Send inside the active group -> attaches groupId and original group.name.
+    ScaffoldMessenger.of(tester.element(find.byType(Scaffold).first))
+        .clearSnackBars();
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '组内第一条');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    final grpMsg = controller
+        .messagesFor(peerA.id)
+        .firstWhere((m) => m.text == '组内第一条');
+    expect(grpMsg.groupId, createdGroup.id);
+    expect(grpMsg.groupName, createdGroup.name);
+
+    // Rename locally -> displayName changes, wire name stays untouched.
+    await tester.tap(find.byTooltip('本地重命名'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      '我的备注组',
+    );
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    final renamed = controller.messageGroupById(peerA.id, createdGroup.id)!;
+    expect(renamed.displayName, '我的备注组');
+    expect(renamed.name, createdGroup.name);
+    expect(find.text('当前消息组：我的备注组'), findsOneWidget);
+
+    // Replying inside the locally renamed group still transmits original group.name.
+    ScaffoldMessenger.of(tester.element(find.byType(Scaffold).first))
+        .clearSnackBars();
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '组内回复');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    final replyMsg =
+        controller.messagesFor(peerA.id).firstWhere((m) => m.text == '组内回复');
+    expect(replyMsg.groupId, createdGroup.id);
+    expect(replyMsg.groupName, createdGroup.name);
+
+    // Switching back to "所有消息" exits group mode and shows ungrouped + grouped badge.
+    await tester.tap(find.text('所有消息'));
+    await tester.pumpAndSettle();
+    expect(controller.activeGroupIdFor(peerA.id), isNull);
+    expect(find.text('默认消息'), findsOneWidget);
+    expect(find.text('组内第一条'), findsOneWidget);
+    expect(find.text('我的备注组'), findsWidgets);
+
+    // Tap group list tab -> shows card -> delete group removes group & all its messages.
+    await tester.tap(find.text('消息组 (1)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('我的备注组').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('删除消息组'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('删除消息组'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(controller.messageGroupsFor(peerA.id), isEmpty);
+    final remaining = controller.messagesFor(peerA.id);
+    expect(remaining.length, 1);
+    expect(remaining.single.text, '默认消息');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'receiver discovers incoming group badge and taps into group list',
+      (tester) async {
+    tester.view.physicalSize = const Size(920, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final peer = PeerDevice(
+      id: 'peer-recv-grp',
+      alias: '远端发送方',
+      platform: DevicePlatform.android,
+      ip: '192.168.1.99',
+      port: 53318,
+      discoverySource: DiscoverySource.crossSubnet,
+      isOnline: true,
+      isConnected: true,
+      isPinned: false,
+      lastSeen: DateTime(2026, 12, 31, 18, 10),
+    );
+    final controller = AppController.forTesting(
+      settings: const AppSettings(
+        deviceId: 'self-recv',
+        alias: 'Desktop',
+        port: 53318,
+        receiveMode: ReceiveMode.autoAccept,
+        localeCode: 'zh',
+      ),
+      interfaces: const [],
+      peers: [peer],
+    );
+
+    controller.debugSimulateIncomingMessage(
+      ChatMessage(
+        id: 'incoming-grp-1',
+        peerId: peer.id,
+        direction: MessageDirection.incoming,
+        type: MessageType.text,
+        timestamp: DateTime(2026, 12, 31, 18, 11),
+        status: MessageStatus.delivered,
+        text: '这是项目 A 的资料',
+        groupId: 'grp-alpha',
+        groupName: '项目A',
+      ),
+    );
+
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    expect(controller.messageGroupsFor(peer.id).single.name, '项目A');
+    expect(find.text('这是项目 A 的资料'), findsWidgets);
+    // Tap the group badge directly on the bubble to enter 项目A.
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ListView).last,
+        matching: find.text('项目A'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('当前消息组：项目A'), findsOneWidget);
+    expect(find.text('这是项目 A 的资料'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('paginated message loading renders latest page and loads older',
+      (tester) async {
+    tester.view.physicalSize = const Size(920, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final peer = PeerDevice(
+      id: 'peer-page',
+      alias: '高频对话设备',
+      platform: DevicePlatform.windows,
+      ip: '192.168.0.123',
+      port: 53318,
+      discoverySource: DiscoverySource.multicast,
+      isOnline: true,
+      isConnected: true,
+      isPinned: false,
+      lastSeen: DateTime(2026, 12, 31, 18, 20),
+    );
+    final messages = List<ChatMessage>.generate(
+      75,
+      (i) => ChatMessage(
+        id: 'pg-$i',
+        peerId: peer.id,
+        direction:
+            i.isEven ? MessageDirection.incoming : MessageDirection.outgoing,
+        type: MessageType.text,
+        timestamp: DateTime(2026, 12, 31, 18, 0).add(Duration(seconds: i)),
+        status: MessageStatus.delivered,
+        text: '分页消息 #$i',
+      ),
+    );
+    final controller = AppController.forTesting(
+      settings: const AppSettings(
+        deviceId: 'self-page',
+        alias: 'Self',
+        port: 53318,
+        localeCode: 'zh',
+      ),
+      interfaces: const [],
+      peers: [peer],
+      conversations: {peer.id: messages},
+    );
+
+    final initialPage = controller.pagedMessagesFor(
+      peer.id,
+      limit: AppController.defaultMessagePageSize,
+    );
+    expect(initialPage.items.length, 30);
+    expect(initialPage.totalCount, 75);
+    expect(initialPage.hasMore, isTrue);
+    expect(initialPage.items.first.id, 'pg-45');
+    expect(initialPage.items.last.id, 'pg-74');
+
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    expect(find.text('分页消息 #74'), findsOneWidget);
+    expect(find.text('分页消息 #0'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'desktop settings enables minimize to tray by default and configures tray',
+      (tester) async {
+    tester.view.physicalSize = const Size(920, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final tempDir = Directory.systemTemp.createTempSync('zysend_tray_');
+    addTearDown(() {
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    final bridge = _DesktopTrayTestBridge(appDataDirOverride: tempDir);
+    final controller = _buildTestController(platformBridge: bridge);
+    expect(controller.settings.minimizeToTrayOnClose, isTrue);
+    expect(
+      AppSettings.fromJson(
+        const <String, dynamic>{},
+        fallbackDeviceId: 'd1',
+        fallbackAlias: 'A1',
+      ).minimizeToTrayOnClose,
+      isTrue,
+    );
+
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+
+    final trayTile = find.text('关闭窗口时缩小到托盘');
+    await tester.ensureVisible(trayTile);
+    await tester.pumpAndSettle();
+    expect(trayTile, findsOneWidget);
+
+    await tester.tap(trayTile);
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 60)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(controller.settings.minimizeToTrayOnClose, isFalse);
+    expect(bridge.trayCalls, isNotEmpty);
+    expect(bridge.trayCalls.last.minimize, isFalse);
+    expect(bridge.trayCalls.last.showLabel, '显示 ZYSend');
+    expect(bridge.trayCalls.last.quitLabel, '退出 ZYSend');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('message groups UI renders cleanly on mobile and Arabic RTL',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final peer = PeerDevice(
+      id: 'peer-ar-grp',
+      alias: 'هاتف الاختبار',
+      platform: DevicePlatform.android,
+      ip: '192.168.1.42',
+      port: 53318,
+      discoverySource: DiscoverySource.crossSubnet,
+      isOnline: true,
+      isConnected: true,
+      isPinned: false,
+      lastSeen: DateTime(2026, 12, 31, 18, 30),
+    );
+    final tempDir = Directory.systemTemp.createTempSync('zysend_ar_grp_');
+    addTearDown(() {
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final controller = AppController.forTesting(
+      platformBridge: PlatformBridge(appDataDirOverride: tempDir),
+      settings: const AppSettings(
+        deviceId: 'self-ar',
+        alias: 'Desktop',
+        port: 53318,
+        localeCode: 'ar',
+      ),
+      interfaces: const [],
+      peers: [peer],
+      messageGroups: {
+        peer.id: [
+          MessageGroup(
+            id: 'g-ar-1',
+            name: 'ملفات العمل المهمة',
+            createdAt: DateTime(2026, 12, 31, 18, 0),
+            updatedAt: DateTime(2026, 12, 31, 18, 5),
+          ),
+        ],
+      },
+      conversations: {
+        peer.id: [
+          ChatMessage(
+            id: 'ar-m1',
+            peerId: peer.id,
+            direction: MessageDirection.incoming,
+            type: MessageType.text,
+            timestamp: DateTime(2026, 12, 31, 18, 5),
+            status: MessageStatus.delivered,
+            text: 'مرحبا من المجموعة',
+            groupId: 'g-ar-1',
+            groupName: 'ملفات العمل المهمة',
+          ),
+        ],
+      },
+    );
+
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    await tester.runAsync(() => controller.selectPeer(peer.id));
+    await tester.tap(find.text('هاتف الاختبار'));
+    await tester.pumpAndSettle();
+    expect(find.text('المجموعات (1)'), findsOneWidget);
+
+    await tester.tap(find.text('المجموعات (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('مرحبا من المجموعة'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('StorageService persists and reloads message groups', () async {
+    final tempDir = await Directory.systemTemp.createTemp('zysend_store_grp_');
+    try {
+      final storage = StorageService(
+        PlatformBridge(appDataDirOverride: tempDir),
+      );
+      final g = MessageGroup(
+        id: 'grp-persist-1',
+        name: '共享文档',
+        localName: '本地别名',
+        createdAt: DateTime(2026, 12, 31, 12, 0),
+        updatedAt: DateTime(2026, 12, 31, 12, 30),
+      );
+      await storage.saveMessageGroups('peer-x', [g]);
+      final loaded = await storage.loadMessageGroups('peer-x');
+      expect(loaded.length, 1);
+      expect(loaded.single.id, 'grp-persist-1');
+      expect(loaded.single.name, '共享文档');
+      expect(loaded.single.localName, '本地别名');
+      expect(loaded.single.displayName, '本地别名');
+
+      await storage.deleteMessageGroups('peer-x');
+      expect(await storage.loadMessageGroups('peer-x'), isEmpty);
+    } finally {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
+  });
+
+  testWidgets(
+      'chat header tabs and composer controls align cleanly and disable empty send',
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+      (tester) async {
+    tester.view.physicalSize = const Size(920, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final controller = _buildTestController(
+      platformBridge: _FakePasteBridge(null),
+    );
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Top switcher container vs "新建组" button should share exact height and top/bottom edges.
+    final allTabFinder = find.text('所有消息');
+    final tabsContainerFinder = find
+        .ancestor(
+          of: allTabFinder,
+          matching: find.byType(Container),
+        )
+        .at(1);
+    final newGroupBtnFinder = find.ancestor(
+      of: find.text('新建组'),
+      matching: find.byType(OutlinedButton),
+    );
+    final tabsRect = tester.getRect(tabsContainerFinder);
+    final newGroupRect = tester.getRect(newGroupBtnFinder);
+    expect((tabsRect.height - 36.0).abs() <= 0.5, isTrue);
+    expect((newGroupRect.height - 36.0).abs() <= 0.5, isTrue);
+    expect((tabsRect.top - newGroupRect.top).abs() <= 0.5, isTrue);
+    expect((tabsRect.bottom - newGroupRect.bottom).abs() <= 0.5, isTrue);
+
+    // Bottom attach icon button, painted composer box, and Send FilledButton align at 44px height.
+    final attachRect = tester.getRect(
+      find.ancestor(
+        of: find.byIcon(Icons.attach_file_rounded),
+        matching: find.byType(IconButton),
+      ),
+    );
+    final inputBoxFinder = find.byKey(const ValueKey('composer_input_box'));
+    final fieldRect = tester.getRect(inputBoxFinder);
+    final sendBtnFinder = find.ancestor(
+      of: find.byIcon(Icons.send_rounded),
+      matching: find.byType(FilledButton),
+    );
+    final sendRect = tester.getRect(sendBtnFinder);
+    expect((attachRect.height - 44.0).abs() <= 0.5, isTrue);
+    expect((fieldRect.height - 44.0).abs() <= 0.5, isTrue);
+    expect((sendRect.height - 44.0).abs() <= 0.5, isTrue);
+    expect((attachRect.top - fieldRect.top).abs() <= 0.5, isTrue);
+    expect((attachRect.bottom - fieldRect.bottom).abs() <= 0.5, isTrue);
+    expect((fieldRect.top - sendRect.top).abs() <= 0.5, isTrue);
+    expect((fieldRect.bottom - sendRect.bottom).abs() <= 0.5, isTrue);
+
+    // Desktop placeholder keeps Enter hint.
+    expect(find.text('输入消息，Enter 发送（Shift+Enter 换行）'), findsOneWidget);
+
+    // Send button is disabled when input is empty or whitespace-only.
+    expect(tester.widget<FilledButton>(sendBtnFinder).onPressed, isNull);
+    await tester.enterText(find.byType(TextField), '   ');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(sendBtnFinder).onPressed, isNull);
+    expect((tester.getRect(inputBoxFinder).height - 44.0).abs() <= 0.5, isTrue);
+
+    // Typing non-empty text enables Send; clearing/sending disables it again.
+    await tester.enterText(find.byType(TextField), '测试发送');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(sendBtnFinder).onPressed, isNotNull);
+
+    await tester.tap(sendBtnFinder);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(sendBtnFinder).onPressed, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('mobile composer hides Enter hint and enables send with staged files',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final tempDir = Directory.systemTemp.createTempSync('zysend_mob_hint_');
+    final sample = File('${tempDir.path}${Platform.pathSeparator}note.txt')
+      ..writeAsStringSync('hi');
+    addTearDown(() {
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    final controller = _buildTestController(
+      platformBridge: _MobileTestBridge(),
+    );
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    await tester.runAsync(() => controller.selectPeer('peer-1'));
+    await tester.tap(find.text('晨光白鹭'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('输入消息...'), findsOneWidget);
+    expect(find.textContaining('Enter'), findsNothing);
+    final sendBtnFinder = find.ancestor(
+      of: find.byIcon(Icons.send_rounded),
+      matching: find.byType(FilledButton),
+    );
+    expect(tester.widget<FilledButton>(sendBtnFinder).onPressed, isNull);
+
+    controller.stageFiles(
+      'peer-1',
+      [
+        PickedLocalFile(
+          path: sample.path,
+          name: 'note.txt',
+          size: 2,
+          mimeType: 'text/plain',
+        ),
+      ],
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('添加附言，或直接点击发送'), findsOneWidget);
+    expect(find.textContaining('Enter'), findsNothing);
+    expect(tester.widget<FilledButton>(sendBtnFinder).onPressed, isNotNull);
     expect(tester.takeException(), isNull);
   });
 }
