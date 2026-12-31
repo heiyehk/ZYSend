@@ -256,4 +256,11 @@ const Map<String, String> kStringsAr = {
   'notifAcceptShort': 'قبول',
   'notifAllowShort': 'سماح',
   'notifCancelTransfer': 'إلغاء',
+  'statusWaitingOnline': 'بانتظار الاتصال',
+  'statusWaitingOnlineFile': 'سيتم الإرسال عند الاتصال',
+  'offlineComposeHint': 'الجهاز غير متصل — سيتم الإرسال تلقائياً عند اتصاله',
+  'waitingOnlineBanner': 'غير متصل · {count} بالانتظار',
+  'cancelSend': 'إلغاء الإرسال',
+  'cancelAllWaiting': 'إلغاء الكل',
+  'queuedUntilOnlineToast': 'في قائمة الانتظار حتى يتصل {name}',
 };

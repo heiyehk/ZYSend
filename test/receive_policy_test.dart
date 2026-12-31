@@ -776,4 +776,101 @@ void main() {
       } catch (_) {}
     }
   });
+
+  test('offline peer queues text and file, cancels manually, and flushes on reconnect',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_wait_');
+    try {
+      final docFile = File('${tempRoot.path}\\queued.txt')
+        ..writeAsStringSync('queued content');
+      final peer = PeerDevice(
+        id: 'wait-peer',
+        alias: '离线设备',
+        platform: DevicePlatform.windows,
+        ip: '192.168.1.99',
+        port: 53318,
+        discoverySource: DiscoverySource.manual,
+        isOnline: false,
+        isConnected: false,
+        isPinned: true,
+        lastSeen: DateTime(2026, 12, 31, 16, 0),
+      );
+      final controller = AppController.forTesting(
+        settings: const AppSettings(deviceId: 'self', alias: 'Me'),
+        interfaces: const [],
+        peers: [peer],
+        platformBridge: PlatformBridge(appDataDirOverride: tempRoot),
+      );
+
+      // Offline sends enter waitingOnline queue instead of failing immediately.
+      await controller.sendText(peer, 'first message');
+      await controller.sendText(peer, 'cancel me');
+      await controller.sendPickedFiles(
+        peer,
+        [
+          PickedLocalFile(
+            path: docFile.path,
+            name: 'queued.txt',
+            size: 14,
+            mimeType: 'text/plain',
+          ),
+        ],
+      );
+      expect(controller.waitingOnlineCountFor(peer.id), 3);
+
+      // Manual cancel removes only the targeted item from waiting queue.
+      final cancelTarget = controller
+          .messagesFor(peer.id)
+          .firstWhere((m) => m.text == 'cancel me');
+      controller.cancelWaitingMessage(cancelTarget);
+      expect(
+        controller.messageById(peer.id, cancelTarget.id)?.status,
+        MessageStatus.cancelled,
+      );
+      expect(controller.waitingOnlineCountFor(peer.id), 2);
+
+      // Reconnecting flushes remaining queued items out of waitingOnline.
+      await controller.debugSimulatePeerConnected(
+        peer.copyWith(isOnline: true, isConnected: true),
+      );
+      expect(controller.waitingOnlineCountFor(peer.id), 0);
+      final after = controller.messagesFor(peer.id);
+      expect(
+        after.firstWhere((m) => m.text == 'first message').status,
+        isNot(MessageStatus.waitingOnline),
+      );
+      expect(
+        after.firstWhere((m) => m.fileName == 'queued.txt').status,
+        isNot(MessageStatus.waitingOnline),
+      );
+      expect(
+        after.firstWhere((m) => m.text == 'cancel me').status,
+        MessageStatus.cancelled,
+      );
+
+      // Persistence check: waitingOnline deserializes as cancelled after cold restart.
+      final reloaded = ChatMessage.fromJson(
+        ChatMessage(
+          id: 'persisted-wait',
+          peerId: peer.id,
+          direction: MessageDirection.outgoing,
+          type: MessageType.text,
+          timestamp: DateTime(2026, 12, 31, 16, 10),
+          status: MessageStatus.waitingOnline,
+          text: 'stale',
+        ).toJson(),
+      );
+      expect(reloaded.status, MessageStatus.cancelled);
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      controller.dispose();
+    } finally {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      try {
+        if (await tempRoot.exists()) {
+          await tempRoot.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
+  });
 }

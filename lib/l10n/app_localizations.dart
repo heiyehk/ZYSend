@@ -438,6 +438,15 @@ class AppLocalizations {
   String get notifAcceptShort => _t('notifAcceptShort');
   String get notifAllowShort => _t('notifAllowShort');
   String get notifCancelTransfer => _t('notifCancelTransfer');
+  String get statusWaitingOnline => _t('statusWaitingOnline');
+  String get statusWaitingOnlineFile => _t('statusWaitingOnlineFile');
+  String get offlineComposeHint => _t('offlineComposeHint');
+  String waitingOnlineBanner(int count) =>
+      _t('waitingOnlineBanner', {'count': '$count'});
+  String get cancelSend => _t('cancelSend');
+  String get cancelAllWaiting => _t('cancelAllWaiting');
+  String queuedUntilOnlineToast(String name) =>
+      _t('queuedUntilOnlineToast', {'name': name});
 }
 
 class _AppLocalizationsDelegate

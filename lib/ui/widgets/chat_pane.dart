@@ -37,7 +37,9 @@ class _ChatPaneState extends State<ChatPane> {
   final _scrollController = ScrollController();
   late final FocusNode _inputFocusNode;
   int _lastCount = 0;
+  int _lastStagedCount = 0;
   int _syncedDraftRevision = 0;
+  bool _globalEnterRegistered = false;
 
   void _syncDraftToController() {
     widget.controller.setDraftText(widget.peer.id, _inputController.text);
@@ -48,7 +50,12 @@ class _ChatPaneState extends State<ChatPane> {
     super.initState();
     _inputController.text = widget.controller.draftTextFor(widget.peer.id);
     _syncedDraftRevision = widget.controller.draftRevisionFor(widget.peer.id);
+    _lastStagedCount = widget.controller.stagedFilesFor(widget.peer.id).length;
     _inputController.addListener(_syncDraftToController);
+    if (widget.controller.platformBridge.isDesktop) {
+      HardwareKeyboard.instance.addHandler(_handleGlobalEnterKey);
+      _globalEnterRegistered = true;
+    }
     _inputFocusNode = FocusNode(
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent &&
@@ -83,8 +90,47 @@ class _ChatPaneState extends State<ChatPane> {
     );
   }
 
+  bool _handleGlobalEnterKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (event.logicalKey != LogicalKeyboardKey.enter &&
+        event.logicalKey != LogicalKeyboardKey.numpadEnter) {
+      return false;
+    }
+    if (HardwareKeyboard.instance.isShiftPressed ||
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isMetaPressed) {
+      return false;
+    }
+    if (!mounted ||
+        widget.peer.certificateMismatch ||
+        _inputFocusNode.hasFocus) {
+      return false;
+    }
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      return false;
+    }
+    final focusContext = FocusManager.instance.primaryFocus?.context;
+    if (focusContext != null &&
+        (focusContext.widget is EditableText ||
+            focusContext.findAncestorWidgetOfExactType<EditableText>() !=
+                null)) {
+      return false;
+    }
+    final hasStaged = widget.controller.stagedFilesFor(widget.peer.id).isNotEmpty;
+    final hasText = _inputController.text.trim().isNotEmpty;
+    if (!hasStaged && !hasText) return false;
+    _sendComposed();
+    return true;
+  }
+
   @override
   void dispose() {
+    if (_globalEnterRegistered) {
+      HardwareKeyboard.instance.removeHandler(_handleGlobalEnterKey);
+      _globalEnterRegistered = false;
+    }
     _inputController.removeListener(_syncDraftToController);
     _inputFocusNode.dispose();
     _inputController.dispose();
@@ -120,6 +166,10 @@ class _ChatPaneState extends State<ChatPane> {
     if (!mounted || payload == null || payload.isEmpty) return;
     if (payload.files.isNotEmpty) {
       widget.controller.stageFiles(widget.peer.id, payload.files);
+      if (widget.controller.platformBridge.isDesktop &&
+          !_inputFocusNode.hasFocus) {
+        _inputFocusNode.requestFocus();
+      }
     }
     final text = payload.text;
     if (text == null || text.isEmpty) return;
@@ -261,6 +311,20 @@ class _ChatPaneState extends State<ChatPane> {
       _lastCount = messages.length;
       _scrollToBottom();
     }
+    if (stagedFiles.length > _lastStagedCount &&
+        widget.controller.platformBridge.isDesktop &&
+        !widget.peer.certificateMismatch) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final route = ModalRoute.of(context);
+        if (route != null && !route.isCurrent) return;
+        if (!_inputFocusNode.hasFocus) {
+          _inputFocusNode.requestFocus();
+        }
+      });
+    }
+    _lastStagedCount = stagedFiles.length;
+    final waitingCount = widget.controller.waitingOnlineCountFor(widget.peer.id);
 
     final statusLabel = widget.peer.isConnected
         ? (widget.peer.discoverySource == DiscoverySource.crossSubnet
@@ -549,6 +613,65 @@ class _ChatPaneState extends State<ChatPane> {
               ],
             ),
           ),
+        // Offline waiting notice banner
+        if (!widget.peer.isOnline && !widget.peer.certificateMismatch)
+          Container(
+            width: double.infinity,
+            padding: EdgeInsets.fromLTRB(
+              14,
+              waitingCount > 0 ? 4 : 7,
+              waitingCount > 0 ? 8 : 14,
+              waitingCount > 0 ? 4 : 7,
+            ),
+            decoration: BoxDecoration(
+              color: waitingCount > 0
+                  ? colors.crossSubnetBg
+                  : colors.mutedSurface,
+              border: Border(
+                top: BorderSide(color: colors.surfaceBorder),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.schedule_rounded,
+                  size: 15,
+                  color: waitingCount > 0
+                      ? colors.crossSubnetFg
+                      : colors.mutedText,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    waitingCount > 0
+                        ? l10n.waitingOnlineBanner(waitingCount)
+                        : l10n.offlineComposeHint,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: waitingCount > 0
+                          ? colors.crossSubnetFg
+                          : colors.mutedText,
+                      fontWeight: waitingCount > 0
+                          ? FontWeight.w500
+                          : FontWeight.w400,
+                    ),
+                  ),
+                ),
+                if (waitingCount > 0)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      minimumSize: const Size(0, 28),
+                      foregroundColor: colors.crossSubnetFg,
+                    ),
+                    onPressed: () => widget.controller
+                        .cancelAllWaitingForPeer(widget.peer.id),
+                    child: Text(l10n.cancelAllWaiting),
+                  ),
+              ],
+            ),
+          ),
         // Composer
         Material(
           color: theme.colorScheme.surface,
@@ -685,8 +808,11 @@ class _TextBubble extends StatelessWidget {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final text = message.text ?? '';
-    final canResend =
-        message.isOutgoing && message.status == MessageStatus.failed;
+    final canCancelWaiting =
+        message.isOutgoing && message.status == MessageStatus.waitingOnline;
+    final canResend = message.isOutgoing &&
+        (message.status == MessageStatus.failed ||
+            message.status == MessageStatus.cancelled);
     final canRecall = message.canRecallAt(DateTime.now());
 
     final action = await showAnchoredMenu<String>(
@@ -697,6 +823,11 @@ class _TextBubble extends StatelessWidget {
           value: 'copy',
           child: Text(l10n.copy),
         ),
+        if (canCancelWaiting)
+          PopupMenuItem<String>(
+            value: 'cancel_waiting',
+            child: Text(l10n.cancelSend),
+          ),
         if (canResend)
           PopupMenuItem<String>(
             value: 'resend',
@@ -716,6 +847,9 @@ class _TextBubble extends StatelessWidget {
     switch (action) {
       case 'copy':
         copyWithFeedback(context, text, l10n.textCopied);
+        break;
+      case 'cancel_waiting':
+        controller.cancelWaitingMessage(message);
         break;
       case 'resend':
         await controller.retryText(message);
@@ -777,7 +911,20 @@ class _TextBubble extends StatelessWidget {
                       editableTextState.contextMenuButtonItems,
                     );
                     if (message.isOutgoing &&
-                        message.status == MessageStatus.failed) {
+                        message.status == MessageStatus.waitingOnline) {
+                      items.add(
+                        ContextMenuButtonItem(
+                          label: l10n.cancelSend,
+                          onPressed: () {
+                            ContextMenuController.removeAny();
+                            controller.cancelWaitingMessage(message);
+                          },
+                        ),
+                      );
+                    }
+                    if (message.isOutgoing &&
+                        (message.status == MessageStatus.failed ||
+                            message.status == MessageStatus.cancelled)) {
                       items.add(
                         ContextMenuButtonItem(
                           label: l10n.resend,
@@ -884,6 +1031,12 @@ class _TextBubble extends StatelessWidget {
                       const SizedBox(width: 6),
                       if (message.status == MessageStatus.sending)
                         Icon(Icons.schedule_rounded, size: 13, color: subColor)
+                      else if (message.status == MessageStatus.waitingOnline)
+                        const Icon(
+                          Icons.schedule_rounded,
+                          size: 13,
+                          color: Color(0xFFFDE68A),
+                        )
                       else if (message.status == MessageStatus.delivered)
                         Icon(Icons.done_all_rounded, size: 14, color: subColor)
                       else if (message.status == MessageStatus.failed)
@@ -896,23 +1049,69 @@ class _TextBubble extends StatelessWidget {
                   ],
                 ),
                 if (outgoing &&
-                    message.status == MessageStatus.failed) ...[
+                    message.status == MessageStatus.waitingOnline) ...[
+                  const SizedBox(height: 5),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          l10n.statusWaitingOnline,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Color(0xFFFDE68A),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => controller.cancelWaitingMessage(message),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            l10n.cancelSend,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Colors.white,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else if (outgoing &&
+                    (message.status == MessageStatus.failed ||
+                        message.status == MessageStatus.cancelled)) ...[
                   const SizedBox(height: 4),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      if (message.errorMessage != null &&
-                          message.errorMessage!.isNotEmpty)
-                        Flexible(
-                          child: Text(
-                            message.errorMessage!,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Color(0xFFFDE68A),
-                            ),
+                      Flexible(
+                        child: Text(
+                          message.status == MessageStatus.cancelled
+                              ? l10n.statusCancelled
+                              : ((message.errorMessage != null &&
+                                      message.errorMessage!.isNotEmpty)
+                                  ? message.errorMessage!
+                                  : l10n.statusFailed),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: message.status == MessageStatus.cancelled
+                                ? subColor
+                                : const Color(0xFFFDE68A),
                           ),
                         ),
+                      ),
                       const SizedBox(width: 6),
                       Tooltip(
                         message: l10n.resend,
@@ -1250,12 +1449,19 @@ class _FileTransferCard extends StatelessWidget {
     final isDesktop = controller.platformBridge.isDesktop;
     final isAndroid = controller.platformBridge.isAndroid;
     final theme = Theme.of(context);
+    final canCancelWaiting =
+        message.isOutgoing && message.status == MessageStatus.waitingOnline;
     final canResend = message.isOutgoing &&
         (message.status == MessageStatus.failed ||
             message.status == MessageStatus.cancelled);
     final canRecall = message.canRecallAt(DateTime.now());
 
     final items = <PopupMenuEntry<String>>[
+      if (canCancelWaiting)
+        PopupMenuItem<String>(
+          value: 'cancel_waiting',
+          child: Text(l10n.cancelSend),
+        ),
       if (canResend)
         PopupMenuItem<String>(
           value: 'resend',
@@ -1318,6 +1524,9 @@ class _FileTransferCard extends StatelessWidget {
     );
     if (action == null || !context.mounted) return;
     switch (action) {
+      case 'cancel_waiting':
+        controller.cancelWaitingMessage(message);
+        break;
       case 'resend':
         await controller.retryFile(message);
         break;
@@ -1384,6 +1593,7 @@ class _FileTransferCard extends StatelessWidget {
 
     String statusLineFor(ChatMessage msg) {
       final statusText = switch (msg.status) {
+        MessageStatus.waitingOnline => l10n.statusWaitingOnlineFile,
         MessageStatus.pendingAccept =>
           outgoing ? l10n.statusPendingAcceptOut : l10n.statusPendingAcceptIn,
         MessageStatus.transferring =>
@@ -1543,7 +1753,11 @@ class _FileTransferCard extends StatelessWidget {
                                       color:
                                           message.status == MessageStatus.failed
                                               ? theme.colorScheme.error
-                                              : colors.mutedText,
+                                              : (message.status ==
+                                                      MessageStatus
+                                                          .waitingOnline
+                                                  ? colors.crossSubnetFg
+                                                  : colors.mutedText),
                                     ),
                                     maxLines: canResend ? 2 : 1,
                                     overflow: TextOverflow.ellipsis,
@@ -1680,6 +1894,18 @@ class _FileTransferCard extends StatelessWidget {
                               ),
                             ),
                           ],
+                        ),
+                      ] else if (outgoing &&
+                          message.status == MessageStatus.waitingOnline) ...[
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: () =>
+                                controller.cancelWaitingMessage(message),
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            label: Text(l10n.cancelSend),
+                          ),
                         ),
                       ] else if (message.status ==
                           MessageStatus.transferring) ...[

@@ -147,41 +147,10 @@ void main() {
     expect(find.textContaining('TLS · A1B2:C3D4'), findsNothing);
     expect(find.text('复制'), findsOneWidget);
 
-    // Local device card and peer card share identical horizontal margins and width.
-    final localCard = find
-        .ancestor(
-          of: find.text('星云快艇'),
-          matching: find.byWidgetPredicate(
-            (w) =>
-                w is Container &&
-                w.decoration is BoxDecoration &&
-                (w.decoration as BoxDecoration).borderRadius ==
-                    BorderRadius.circular(14),
-          ),
-        )
-        .first;
-    final peerCard = find
-        .ancestor(
-          of: find.text('晨光白鹭').first,
-          matching: find.byWidgetPredicate(
-            (w) =>
-                w is Container &&
-                w.decoration is BoxDecoration &&
-                (w.decoration as BoxDecoration).borderRadius ==
-                    BorderRadius.circular(14),
-          ),
-        )
-        .first;
-    expect(
-      (tester.getTopLeft(localCard).dx - tester.getTopLeft(peerCard).dx).abs() <
-          0.5,
-      isTrue,
-    );
-    expect(
-      (tester.getSize(localCard).width - tester.getSize(peerCard).width).abs() <
-          0.5,
-      isTrue,
-    );
+    // Unified sidebar header shows local alias, full endpoint, and copy icon.
+    expect(find.text('星云快艇'), findsOneWidget);
+    expect(find.text('192.168.0.15:53318'), findsOneWidget);
+    expect(find.byTooltip('复制本机地址'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // Quick nickname edit dialog opens cleanly.
@@ -843,7 +812,7 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
 
-    expect(find.text('ZYSend v0.0.6'), findsOneWidget);
+    expect(find.text('ZYSend v0.0.7'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('完全免费且开源 · 暂未上架任何应用商店'), findsOneWidget);
     expect(find.text('github.com/heiyehk/ZYSend'), findsOneWidget);
@@ -1220,6 +1189,163 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
     expect(find.text('完全免费且开源 · 暂未上架任何应用商店'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'pasting file without focusing composer and pressing Enter sends immediately',
+      (tester) async {
+    tester.view.physicalSize = const Size(920, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final tempDir = Directory.systemTemp.createTempSync('zysend_enter_paste_');
+    final file = File('${tempDir.path}\\notes.txt')..writeAsStringSync('hello');
+    addTearDown(() {
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    final pasteBridge = _FakePasteBridge(
+      PendingSharePayload(
+        files: [
+          PickedLocalFile(
+            path: file.path,
+            name: 'notes.txt',
+            size: 5,
+            mimeType: 'text/plain',
+          ),
+        ],
+      ),
+    );
+    final peer = PeerDevice(
+      id: 'peer-paste-enter',
+      alias: '潮汐灯塔',
+      platform: DevicePlatform.android,
+      ip: '192.168.0.102',
+      port: 53318,
+      discoverySource: DiscoverySource.inbound,
+      isOnline: true,
+      isConnected: true,
+      isPinned: false,
+      lastSeen: DateTime(2026, 12, 31, 16, 40),
+    );
+    final controller = AppController.forTesting(
+      settings: const AppSettings(
+        deviceId: 'self-pe',
+        alias: 'Studio-PC',
+        port: 53318,
+        localeCode: 'zh',
+      ),
+      interfaces: const [],
+      peers: [peer],
+      platformBridge: pasteBridge,
+    );
+
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Global Ctrl+V while composer is unfocused stages the file.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+
+    expect(pasteBridge.readCount, 1);
+    expect(find.textContaining('待发送 1 个文件'), findsOneWidget);
+    expect(find.text('notes.txt'), findsOneWidget);
+
+    // Pressing Enter sends immediately.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+
+    expect(find.textContaining('待发送'), findsNothing);
+    expect(controller.messagesFor(peer.id).length, 1);
+    expect(controller.messagesFor(peer.id).first.fileName, 'notes.txt');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'offline peer queues text and file with cancel buttons and no overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(920, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final tempDir = Directory.systemTemp.createTempSync('zysend_off_ui_');
+    final file = File('${tempDir.path}\\doc.pdf')..writeAsBytesSync([1, 2, 3]);
+    addTearDown(() {
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    final peer = PeerDevice(
+      id: 'peer-offline-ui',
+      alias: '远端笔记本',
+      platform: DevicePlatform.windows,
+      ip: '192.168.1.50',
+      port: 53318,
+      discoverySource: DiscoverySource.manual,
+      isOnline: false,
+      isConnected: false,
+      isPinned: true,
+      lastSeen: DateTime(2026, 12, 31, 16, 40),
+    );
+    final controller = AppController.forTesting(
+      settings: const AppSettings(
+        deviceId: 'self-off',
+        alias: 'Studio-PC',
+        port: 53318,
+        localeCode: 'zh',
+      ),
+      interfaces: const [],
+      peers: [peer],
+    );
+
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('对方当前离线'), findsOneWidget);
+
+    controller.stageFiles(
+      peer.id,
+      [
+        PickedLocalFile(
+          path: file.path,
+          name: 'doc.pdf',
+          size: 3,
+          mimeType: 'application/pdf',
+        ),
+      ],
+    );
+    await tester.enterText(find.byType(TextField), '上线后请查收');
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+
+    expect(controller.waitingOnlineCountFor(peer.id), 2);
+    expect(find.textContaining('2 条内容等待上线后自动发送'), findsOneWidget);
+    expect(find.text('等待对方上线'), findsOneWidget);
+    expect(find.text('取消发送'), findsNWidgets(2));
+    expect(find.text('全部取消'), findsOneWidget);
+
+    // Cancel one message via inline button.
+    await tester.tap(find.text('取消发送').first);
+    await tester.pumpAndSettle();
+    expect(controller.waitingOnlineCountFor(peer.id), 1);
+    expect(find.text('已取消'), findsOneWidget);
+
+    // Cancel remaining via banner button.
+    await tester.tap(find.text('全部取消'));
+    await tester.pumpAndSettle();
+    expect(controller.waitingOnlineCountFor(peer.id), 0);
+    expect(find.textContaining('对方当前离线'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

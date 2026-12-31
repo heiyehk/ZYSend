@@ -256,6 +256,13 @@ const Map<String, String> kStringsEn = {
   'notifAcceptShort': 'Accept',
   'notifAllowShort': 'Allow',
   'notifCancelTransfer': 'Cancel',
+  'statusWaitingOnline': 'Waiting for peer',
+  'statusWaitingOnlineFile': 'Waiting to send when online',
+  'offlineComposeHint': 'Peer is offline — messages will send automatically once online',
+  'waitingOnlineBanner': 'Peer offline · {count} queued until online',
+  'cancelSend': 'Cancel send',
+  'cancelAllWaiting': 'Cancel all',
+  'queuedUntilOnlineToast': 'Queued until {name} comes online',
 };
 
 const Map<String, String> kStringsEs = {
@@ -514,6 +521,13 @@ const Map<String, String> kStringsEs = {
   'notifAcceptShort': 'Aceptar',
   'notifAllowShort': 'Permitir',
   'notifCancelTransfer': 'Cancelar',
+  'statusWaitingOnline': 'Esperando conexión',
+  'statusWaitingOnlineFile': 'Se enviará al conectarse',
+  'offlineComposeHint': 'El equipo está sin conexión; se enviará al volver en línea',
+  'waitingOnlineBanner': 'Sin conexión · {count} en espera de envío',
+  'cancelSend': 'Cancelar envío',
+  'cancelAllWaiting': 'Cancelar todo',
+  'queuedUntilOnlineToast': 'En espera hasta que {name} se conecte',
 };
 
 const Map<String, String> kStringsFr = {
@@ -772,6 +786,13 @@ const Map<String, String> kStringsFr = {
   'notifAcceptShort': 'Accepter',
   'notifAllowShort': 'Autoriser',
   'notifCancelTransfer': 'Annuler',
+  'statusWaitingOnline': 'En attente de connexion',
+  'statusWaitingOnlineFile': 'Envoi automatique dès la connexion',
+  'offlineComposeHint': 'Appareil hors ligne — envoi automatique à son retour',
+  'waitingOnlineBanner': 'Hors ligne · {count} en file d\'attente',
+  'cancelSend': 'Annuler l\'envoi',
+  'cancelAllWaiting': 'Tout annuler',
+  'queuedUntilOnlineToast': 'En attente jusqu\'à la connexion de {name}',
 };
 
 const Map<String, String> kStringsDe = {
@@ -1030,6 +1051,13 @@ const Map<String, String> kStringsDe = {
   'notifAcceptShort': 'Annehmen',
   'notifAllowShort': 'Erlauben',
   'notifCancelTransfer': 'Abbrechen',
+  'statusWaitingOnline': 'Wartet auf Gegenstelle',
+  'statusWaitingOnlineFile': 'Wird gesendet, sobald online',
+  'offlineComposeHint': 'Gerät ist offline — wird automatisch gesendet, sobald online',
+  'waitingOnlineBanner': 'Offline · {count} warten auf Verbindung',
+  'cancelSend': 'Senden abbrechen',
+  'cancelAllWaiting': 'Alle abbrechen',
+  'queuedUntilOnlineToast': 'In Warteschlange, bis {name} online ist',
 };
 
 const Map<String, String> kStringsPt = {
@@ -1288,6 +1316,13 @@ const Map<String, String> kStringsPt = {
   'notifAcceptShort': 'Aceitar',
   'notifAllowShort': 'Permitir',
   'notifCancelTransfer': 'Cancelar',
+  'statusWaitingOnline': 'Aguardando conexão',
+  'statusWaitingOnlineFile': 'Será enviado quando ficar online',
+  'offlineComposeHint': 'Dispositivo offline — será enviado quando ficar online',
+  'waitingOnlineBanner': 'Offline · {count} na fila de envio',
+  'cancelSend': 'Cancelar envio',
+  'cancelAllWaiting': 'Cancelar tudo',
+  'queuedUntilOnlineToast': 'Na fila até {name} ficar online',
 };
 
 const Map<String, String> kStringsRu = {
@@ -1546,4 +1581,11 @@ const Map<String, String> kStringsRu = {
   'notifAcceptShort': 'Принять',
   'notifAllowShort': 'Разрешить',
   'notifCancelTransfer': 'Отмена',
+  'statusWaitingOnline': 'Ожидание сети',
+  'statusWaitingOnlineFile': 'Отправка при подключении',
+  'offlineComposeHint': 'Устройство не в сети — отправится автоматически при подключении',
+  'waitingOnlineBanner': 'Не в сети · в очереди: {count}',
+  'cancelSend': 'Отменить отправку',
+  'cancelAllWaiting': 'Отменить всё',
+  'queuedUntilOnlineToast': 'В очереди до подключения {name}',
 };

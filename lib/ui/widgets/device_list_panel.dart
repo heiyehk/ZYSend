@@ -36,181 +36,320 @@ class DeviceListPanel extends StatelessWidget {
     final primaryIp = controller.localIps.isNotEmpty
         ? controller.localIps.first
         : l10n.noLanIpDetected;
+    final endpointText = '$primaryIp:${controller.boundPort}';
+    final extraIpCount = (controller.localIps.length - 1).clamp(0, 99);
+    final endpointDisplay =
+        extraIpCount > 0 ? '$endpointText (+$extraIpCount)' : endpointText;
+    final deviceModel = controller.deviceModel;
+    final endpointStyle = TextStyle(
+      fontSize: 11.5,
+      color: colors.mutedText,
+      height: 1.2,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
 
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(12, 12, 12, 4),
+          padding: const EdgeInsetsDirectional.fromSTEB(12, 10, 10, 10),
           child: Row(
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(7),
-                child: Image.asset(
-                  'assets/images/zysend_logo.png',
-                  width: 26,
-                  height: 26,
-                  filterQuality: FilterQuality.medium,
-                  errorBuilder: (_, _, _) => Container(
-                    width: 26,
-                    height: 26,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primary,
-                      borderRadius: BorderRadius.circular(7),
+              SizedBox(
+                width: 38,
+                height: 38,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(9),
+                      child: Image.asset(
+                        'assets/images/zysend_logo.png',
+                        width: 36,
+                        height: 36,
+                        filterQuality: FilterQuality.medium,
+                        errorBuilder: (_, _, _) => Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primary,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: const Icon(
+                            Icons.swap_horiz_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                        ),
+                      ),
                     ),
-                    child: const Icon(
-                      Icons.swap_horiz_rounded,
-                      color: Colors.white,
-                      size: 16,
+                    Positioned(
+                      right: -1,
+                      bottom: -1,
+                      child: Container(
+                        width: 11,
+                        height: 11,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: controller.serverRunning
+                              ? colors.onlineDot
+                              : theme.colorScheme.error,
+                          border: Border.all(
+                            color: theme.colorScheme.surface,
+                            width: 2,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  'ZYSend',
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              ValueListenableBuilder<ScanState>(
-                valueListenable: controller.scanStateNotifier,
-                builder: (_, scan, _) => Tooltip(
-                  message:
-                      scan.isScanning ? l10n.stopScanning : l10n.scanDevices,
-                  child: Material(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: scan.isScanning
-                          ? controller.cancelScan
-                          : controller.startScan,
-                      child: SizedBox(
-                        width: 34,
-                        height: 34,
-                        child: scan.isScanning
-                            ? Stack(
-                                alignment: Alignment.center,
-                                children: [
-                                  RepaintBoundary(
-                                    child: SizedBox(
-                                      width: 26,
-                                      height: 26,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.2,
-                                        color: theme.colorScheme.primary,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Tooltip(
+                              message: l10n.editNicknameTitle,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: () => showEditSelfAliasDialog(
+                                    context, controller),
+                                child: Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 2),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          controller.settings.alias,
+                                          style: const TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w700,
+                                            height: 1.2,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
                                       ),
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        Icons.edit_outlined,
+                                        size: 13.5,
+                                        color: colors.mutedText,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        ValueListenableBuilder<ScanState>(
+                          valueListenable: controller.scanStateNotifier,
+                          builder: (_, scan, _) => Tooltip(
+                            message: scan.isScanning
+                                ? l10n.stopScanning
+                                : l10n.scanDevices,
+                            child: Material(
+                              color: theme.colorScheme.primary
+                                  .withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(9),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(9),
+                                onTap: scan.isScanning
+                                    ? controller.cancelScan
+                                    : controller.startScan,
+                                child: SizedBox(
+                                  width: 30,
+                                  height: 30,
+                                  child: scan.isScanning
+                                      ? Stack(
+                                          alignment: Alignment.center,
+                                          children: [
+                                            RepaintBoundary(
+                                              child: SizedBox(
+                                                width: 22,
+                                                height: 22,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  color:
+                                                      theme.colorScheme.primary,
+                                                ),
+                                              ),
+                                            ),
+                                            Icon(
+                                              Icons.pause_rounded,
+                                              size: 13,
+                                              color: theme.colorScheme.primary,
+                                            ),
+                                          ],
+                                        )
+                                      : Icon(
+                                          Icons.radar_rounded,
+                                          size: 18,
+                                          color: theme.colorScheme.primary,
+                                        ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Tooltip(
+                          message: l10n.directConnectIp,
+                          child: Material(
+                            color: colors.mutedSurface,
+                            borderRadius: BorderRadius.circular(9),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(9),
+                              onTap: () async {
+                                final peer = await showDirectConnectDialog(
+                                    context, controller);
+                                if (peer != null) {
+                                  onSelectPeer(peer);
+                                }
+                              },
+                              child: Container(
+                                width: 30,
+                                height: 30,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(9),
+                                  border:
+                                      Border.all(color: colors.surfaceBorder),
+                                ),
+                                child: Icon(
+                                  Icons.add_link_rounded,
+                                  size: 17,
+                                  color: theme.colorScheme.onSurface,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Tooltip(
+                          message: l10n.settings,
+                          child: Material(
+                            color: Colors.transparent,
+                            borderRadius: BorderRadius.circular(9),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(9),
+                              onTap: onOpenSettings,
+                              child: SizedBox(
+                                width: 30,
+                                height: 30,
+                                child: Icon(
+                                  Icons.settings_outlined,
+                                  size: 19,
+                                  color: colors.mutedText,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Tooltip(
+                      message: l10n.copyLocalAddress,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => copyWithFeedback(
+                          context,
+                          endpointText,
+                          l10n.localAddressCopied,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 1),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (deviceModel.isNotEmpty) ...[
+                                  ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 88),
+                                    child: Text(
+                                      deviceModel,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: colors.mutedText,
+                                        height: 1.2,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
-                                  Icon(
-                                    Icons.pause_rounded,
-                                    size: 14,
-                                    color: theme.colorScheme.primary,
+                                  Text(
+                                    ' · ',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: colors.mutedText,
+                                      height: 1.2,
+                                    ),
                                   ),
                                 ],
-                              )
-                            : Icon(
-                                Icons.radar_rounded,
-                                size: 19,
-                                color: theme.colorScheme.primary,
-                              ),
+                                Text(
+                                  endpointDisplay,
+                                  style: endpointStyle,
+                                  maxLines: 1,
+                                ),
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.copy_rounded,
+                                  size: 12,
+                                  color:
+                                      colors.mutedText.withValues(alpha: 0.8),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Tooltip(
-                message: l10n.directConnectIp,
-                child: Material(
-                  color: colors.mutedSurface,
-                  borderRadius: BorderRadius.circular(10),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () async {
-                      final peer =
-                          await showDirectConnectDialog(context, controller);
-                      if (peer != null) {
-                        onSelectPeer(peer);
-                      }
-                    },
-                    child: Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: colors.surfaceBorder),
-                      ),
-                      child: Icon(
-                        Icons.add_link_rounded,
-                        size: 18,
-                        color: theme.colorScheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Tooltip(
-                message: l10n.settings,
-                child: Material(
-                  color: Colors.transparent,
-                  borderRadius: BorderRadius.circular(10),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: onOpenSettings,
-                    child: SizedBox(
-                      width: 34,
-                      height: 34,
-                      child: Icon(
-                        Icons.settings_outlined,
-                        size: 20,
-                        color: colors.mutedText,
-                      ),
-                    ),
-                  ),
+                  ],
                 ),
               ),
             ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _LocalDeviceCard(
-                alias: controller.settings.alias,
-                ip: primaryIp,
-                port: controller.boundPort,
-                serverRunning: controller.serverRunning,
-                extraIpCount: (controller.localIps.length - 1).clamp(0, 99),
-                deviceModel: controller.deviceModel,
-                onEditAlias: () => showEditSelfAliasDialog(context, controller),
-              ),
-              if (controller.showFirewallWarningBanner) ...[
-                const SizedBox(height: 10),
-                _FirewallWarningBanner(
-                  isPublicProfile:
-                      controller.firewallStatus?.isPublicProfile ?? false,
-                  isBusy: controller.isConfiguringFirewall,
-                  onAllow: controller.allowWindowsFirewall,
-                  onDismiss: controller.dismissFirewallBanner,
-                ),
+        if (controller.showFirewallWarningBanner ||
+            controller.pendingShare != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (controller.showFirewallWarningBanner)
+                  _FirewallWarningBanner(
+                    isPublicProfile:
+                        controller.firewallStatus?.isPublicProfile ?? false,
+                    isBusy: controller.isConfiguringFirewall,
+                    onAllow: controller.allowWindowsFirewall,
+                    onDismiss: controller.dismissFirewallBanner,
+                  ),
+                if (controller.showFirewallWarningBanner &&
+                    controller.pendingShare != null)
+                  const SizedBox(height: 10),
+                if (controller.pendingShare != null)
+                  _PendingShareBanner(
+                    payload: controller.pendingShare!,
+                    onCancel: controller.clearPendingShare,
+                  ),
               ],
-              if (controller.pendingShare != null) ...[
-                const SizedBox(height: 10),
-                _PendingShareBanner(
-                  payload: controller.pendingShare!,
-                  onCancel: controller.clearPendingShare,
-                ),
-              ],
-            ],
+            ),
           ),
-        ),
         const Divider(height: 1),
         Expanded(
           child: Stack(
@@ -444,116 +583,6 @@ class _FirewallWarningBanner extends StatelessWidget {
               Icons.close_rounded,
               size: 16,
               color: colors.crossSubnetFg.withValues(alpha: 0.75),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _LocalDeviceCard extends StatelessWidget {
-  const _LocalDeviceCard({
-    required this.alias,
-    required this.ip,
-    required this.port,
-    required this.serverRunning,
-    required this.extraIpCount,
-    required this.deviceModel,
-    required this.onEditAlias,
-  });
-
-  final String alias;
-  final String ip;
-  final int port;
-  final bool serverRunning;
-  final int extraIpCount;
-  final String deviceModel;
-  final VoidCallback onEditAlias;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.zyColors;
-    final theme = Theme.of(context);
-    final endpointText = '$ip:$port';
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
-      decoration: BoxDecoration(
-        color: colors.mutedSurface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: colors.surfaceBorder),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        alias,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: serverRunning
-                            ? colors.onlineDot
-                            : theme.colorScheme.error,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(6),
-                      onTap: onEditAlias,
-                      child: Padding(
-                        padding: const EdgeInsets.all(2),
-                        child: Icon(
-                          Icons.edit_outlined,
-                          size: 14,
-                          color: colors.mutedText,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  [
-                    if (deviceModel.isNotEmpty) deviceModel,
-                    extraIpCount > 0
-                        ? '$endpointText (+$extraIpCount)'
-                        : endpointText,
-                  ].join(' · '),
-                  style: TextStyle(fontSize: 12, color: colors.mutedText),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-          IconButton(
-            tooltip: context.l10n.copyLocalAddress,
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            onPressed: () => copyWithFeedback(
-              context,
-              endpointText,
-              context.l10n.localAddressCopied,
-            ),
-            icon: Icon(
-              Icons.copy_rounded,
-              size: 18,
-              color: colors.mutedText,
             ),
           ),
         ],

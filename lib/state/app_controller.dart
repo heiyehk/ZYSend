@@ -116,7 +116,7 @@ class AppController extends ChangeNotifier {
         this.platformBridge.onNotificationAction.listen(_handleNotificationAction);
   }
 
-  static const String appVersion = '0.0.6';
+  static const String appVersion = '0.0.7';
 
   final PlatformBridge platformBridge;
   final UpdateService updateService;
@@ -141,6 +141,9 @@ class AppController extends ChangeNotifier {
   TaskbarProgressState _lastTaskbarState = TaskbarProgressState.none;
   int _lastTaskbarPct = -1;
   Timer? _taskbarErrorResetTimer;
+  final Map<String, PickedLocalFile> _waitingFilePayloads = {};
+  final Map<String, Future<void>> _flushingWaitingPeers = {};
+  Timer? _waitingReconnectTimer;
   Map<String, String> _trustedFingerprints = {};
   String _deviceModel = '';
   String _nativeDeviceName = '';
@@ -951,6 +954,9 @@ class AppController extends ChangeNotifier {
     if (stored != null && _shouldPersistPeer(stored)) {
       unawaited(_persistKnownPeers());
     }
+    if (trustedOk) {
+      unawaited(_flushWaitingOnlineMessages(peer.id));
+    }
   }
 
   void _handlePeerProfileUpdated(PeerDevice updated) {
@@ -1029,6 +1035,12 @@ class AppController extends ChangeNotifier {
   @visibleForTesting
   void debugSimulatePeerDisconnected(String peerId) {
     _handlePeerDisconnected(peerId);
+  }
+
+  @visibleForTesting
+  Future<void> debugSimulatePeerConnected(PeerDevice peer) async {
+    _handlePeerConnected(peer, isInbound: false);
+    await _flushWaitingOnlineMessages(peer.id);
   }
 
   @visibleForTesting
@@ -1720,8 +1732,218 @@ class AppController extends ChangeNotifier {
     );
     if (connected != null && !connected.certificateMismatch) {
       _upsertPeer(connected, keepOnlineIfConnected: true);
+      unawaited(_flushWaitingOnlineMessages(peerId));
     }
     _emitToast(l10n.certificateTrustedToast);
+  }
+
+  bool _isPeerOfflineForSend(PeerDevice peer) {
+    return !peer.isOnline && !(_engine?.isPeerConnected(peer.id) ?? false);
+  }
+
+  int waitingOnlineCountFor(String peerId) {
+    final list = _conversations[peerId];
+    if (list == null) return 0;
+    var count = 0;
+    for (final msg in list) {
+      if (msg.isOutgoing && msg.status == MessageStatus.waitingOnline) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  bool _hasAnyWaitingOnlineMessages() {
+    for (final list in _conversations.values) {
+      for (final msg in list) {
+        if (msg.isOutgoing && msg.status == MessageStatus.waitingOnline) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void _syncWaitingReconnectTimer() {
+    final shouldRun = _autoStartNetwork &&
+        _serverRunning &&
+        _hasAnyWaitingOnlineMessages();
+    if (!shouldRun) {
+      _waitingReconnectTimer?.cancel();
+      _waitingReconnectTimer = null;
+      return;
+    }
+    if (_waitingReconnectTimer != null) return;
+    _waitingReconnectTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) {
+        if (!_hasAnyWaitingOnlineMessages()) {
+          _waitingReconnectTimer?.cancel();
+          _waitingReconnectTimer = null;
+          return;
+        }
+        final engine = _engine;
+        if (engine == null) return;
+        for (final entry in _conversations.entries) {
+          final hasWaiting = entry.value.any(
+            (m) => m.isOutgoing && m.status == MessageStatus.waitingOnline,
+          );
+          if (!hasWaiting) continue;
+          final peer = _peers[entry.key];
+          if (peer == null ||
+              peer.certificateMismatch ||
+              engine.isPeerConnected(peer.id)) {
+            continue;
+          }
+          unawaited(_connectPeer(peer));
+        }
+      },
+    );
+  }
+
+  void cancelWaitingMessage(ChatMessage message) {
+    if (!message.isOutgoing || message.status != MessageStatus.waitingOnline) {
+      return;
+    }
+    _waitingFilePayloads.remove(message.id);
+    _handleMessageUpdated(
+      message.peerId,
+      message.id,
+      status: MessageStatus.cancelled,
+      clearError: true,
+    );
+    _syncWaitingReconnectTimer();
+  }
+
+  void cancelAllWaitingForPeer(String peerId) {
+    final list = _conversations[peerId];
+    if (list == null) return;
+    final waiting = list
+        .where((m) => m.isOutgoing && m.status == MessageStatus.waitingOnline)
+        .toList();
+    if (waiting.isEmpty) return;
+    for (final msg in waiting) {
+      _waitingFilePayloads.remove(msg.id);
+      _handleMessageUpdated(
+        peerId,
+        msg.id,
+        status: MessageStatus.cancelled,
+        clearError: true,
+      );
+    }
+    _syncWaitingReconnectTimer();
+  }
+
+  Future<void> _flushWaitingOnlineMessages(String peerId) {
+    final existing = _flushingWaitingPeers[peerId];
+    if (existing != null) return existing;
+    final future = _runFlushWaitingOnlineMessages(peerId);
+    _flushingWaitingPeers[peerId] = future;
+    future.whenComplete(() {
+      if (identical(_flushingWaitingPeers[peerId], future)) {
+        _flushingWaitingPeers.remove(peerId);
+      }
+      _syncWaitingReconnectTimer();
+    });
+    return future;
+  }
+
+  Future<void> _runFlushWaitingOnlineMessages(String peerId) async {
+    final list = _conversations[peerId];
+    if (list == null || list.isEmpty) return;
+    final waitingIds = list
+        .where((m) => m.isOutgoing && m.status == MessageStatus.waitingOnline)
+        .map((m) => m.id)
+        .toList();
+    for (final id in waitingIds) {
+      final current = messageById(peerId, id);
+      if (current == null ||
+          !current.isOutgoing ||
+          current.status != MessageStatus.waitingOnline) {
+        continue;
+      }
+      final peer = _peers[peerId];
+      if (peer == null ||
+          peer.certificateMismatch ||
+          _isPeerOfflineForSend(peer)) {
+        break;
+      }
+      final engine = _engine;
+      if (current.type == MessageType.text) {
+        final sending = current.copyWith(
+          status: MessageStatus.sending,
+          clearError: true,
+        );
+        _replaceMessageInPlace(peerId, sending);
+        if (engine == null) {
+          _handleMessageUpdated(
+            peerId,
+            sending.id,
+            status: MessageStatus.failed,
+            errorMessage: l10n.networkNotStarted,
+          );
+        } else {
+          await engine.sendText(peer, sending);
+        }
+      } else if (current.isFileLike) {
+        var picked = _waitingFilePayloads.remove(current.id);
+        if (picked == null) {
+          final localPath = current.localPath;
+          if (localPath != null && localPath.isNotEmpty) {
+            final f = File(localPath);
+            if (await f.exists()) {
+              final size = await f.length();
+              final name =
+                  current.fileName ?? localPath.split(RegExp(r'[\\/]')).last;
+              picked = PickedLocalFile(
+                path: localPath,
+                name: name,
+                size: size,
+                mimeType: current.mimeType ?? 'application/octet-stream',
+              );
+            }
+          }
+        }
+        if (picked == null || !await File(picked.path).exists()) {
+          _handleMessageUpdated(
+            peerId,
+            current.id,
+            status: MessageStatus.failed,
+            errorMessage: l10n.sourceFileMissing,
+          );
+          continue;
+        }
+        final sending = current.copyWith(
+          status: MessageStatus.sending,
+          transferId: _uuid.v4(),
+          downloadToken: _uuid.v4(),
+          fileSize: picked.size,
+          transferredBytes: 0,
+          speedBytesPerSec: 0,
+          clearError: true,
+        );
+        _replaceMessageInPlace(peerId, sending);
+        if (engine == null) {
+          _handleMessageUpdated(
+            peerId,
+            sending.id,
+            status: MessageStatus.failed,
+            errorMessage: l10n.networkNotStarted,
+          );
+        } else {
+          await engine.sendFileMessage(peer, sending, picked);
+        }
+      }
+    }
+  }
+
+  void _replaceMessageInPlace(String peerId, ChatMessage updated) {
+    final list = _conversations[peerId];
+    if (list == null) return;
+    final idx = list.indexWhere((m) => m.id == updated.id);
+    if (idx < 0) return;
+    list[idx] = updated;
+    notifyListeners();
   }
 
   Future<void> regenerateCertificate() async {
@@ -1747,36 +1969,44 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> sendText(PeerDevice peer, String rawText) async {
-    if (peer.certificateMismatch) {
+    final freshPeer = _peers[peer.id] ?? peer;
+    if (freshPeer.certificateMismatch) {
       _emitToast(l10n.certificateChangedSendWarning);
       return;
     }
     final text = rawText.trim();
     if (text.isEmpty) return;
-    _sessionApprovedPeerIds.add(peer.id);
+    _sessionApprovedPeerIds.add(freshPeer.id);
 
+    final offline = _isPeerOfflineForSend(freshPeer);
     final message = ChatMessage(
       id: _uuid.v4(),
-      peerId: peer.id,
+      peerId: freshPeer.id,
       direction: MessageDirection.outgoing,
       type: MessageType.text,
       timestamp: DateTime.now(),
-      status: MessageStatus.sending,
+      status: offline ? MessageStatus.waitingOnline : MessageStatus.sending,
       text: text,
     );
     _appendMessage(message);
 
+    if (offline) {
+      _syncWaitingReconnectTimer();
+      _emitToast(l10n.queuedUntilOnlineToast(freshPeer.displayName));
+      return;
+    }
+
     final engine = _engine;
     if (engine == null) {
       _handleMessageUpdated(
-        peer.id,
+        freshPeer.id,
         message.id,
         status: MessageStatus.failed,
         errorMessage: l10n.networkNotStarted,
       );
       return;
     }
-    await engine.sendText(peer, message);
+    await engine.sendText(freshPeer, message);
   }
 
   Future<void> retryText(ChatMessage message) async {
@@ -1786,13 +2016,20 @@ class AppController extends ChangeNotifier {
       _emitToast(l10n.certificateChangedSendWarning);
       return;
     }
+    final offline = _isPeerOfflineForSend(peer);
     final updated = message.copyWith(
       timestamp: DateTime.now(),
-      status: MessageStatus.sending,
+      status: offline ? MessageStatus.waitingOnline : MessageStatus.sending,
       clearError: true,
     );
     _reinsertByTimestamp(message.peerId, updated);
     notifyListeners();
+
+    if (offline) {
+      _syncWaitingReconnectTimer();
+      _emitToast(l10n.queuedUntilOnlineToast(peer.displayName));
+      return;
+    }
 
     final engine = _engine;
     if (engine == null) {
@@ -1833,9 +2070,10 @@ class AppController extends ChangeNotifier {
       size: fileSize,
       mimeType: mimeType,
     );
+    final offline = _isPeerOfflineForSend(peer);
     final updated = message.copyWith(
       timestamp: DateTime.now(),
-      status: MessageStatus.sending,
+      status: offline ? MessageStatus.waitingOnline : MessageStatus.sending,
       transferId: _uuid.v4(),
       downloadToken: _uuid.v4(),
       fileSize: fileSize,
@@ -1845,6 +2083,13 @@ class AppController extends ChangeNotifier {
     );
     _reinsertByTimestamp(message.peerId, updated);
     notifyListeners();
+
+    if (offline) {
+      _waitingFilePayloads[updated.id] = picked;
+      _syncWaitingReconnectTimer();
+      _emitToast(l10n.queuedUntilOnlineToast(peer.displayName));
+      return;
+    }
 
     final engine = _engine;
     if (engine == null) {
@@ -2028,26 +2273,39 @@ class AppController extends ChangeNotifier {
     PeerDevice peer,
     List<PickedLocalFile> files,
   ) async {
-    if (peer.certificateMismatch) {
+    final freshPeer = _peers[peer.id] ?? peer;
+    if (freshPeer.certificateMismatch) {
       _emitToast(l10n.certificateChangedSendWarning);
       return;
     }
-    _sessionApprovedPeerIds.add(peer.id);
+    _sessionApprovedPeerIds.add(freshPeer.id);
+    final offline = _isPeerOfflineForSend(freshPeer);
     final engine = _engine;
     for (final file in files) {
-      final message = engine?.createOutgoingFileMessage(peer, file) ??
-          _createOutgoingFileMessage(peer, file);
+      final base = engine?.createOutgoingFileMessage(freshPeer, file) ??
+          _createOutgoingFileMessage(freshPeer, file);
+      final message = offline
+          ? base.copyWith(status: MessageStatus.waitingOnline)
+          : base;
+      if (offline) {
+        _waitingFilePayloads[message.id] = file;
+      }
       _appendMessage(message);
+      if (offline) continue;
       if (engine == null) {
         _handleMessageUpdated(
-          peer.id,
+          freshPeer.id,
           message.id,
           status: MessageStatus.failed,
           errorMessage: l10n.networkNotStarted,
         );
       } else {
-        await engine.sendFileMessage(peer, message, file);
+        await engine.sendFileMessage(freshPeer, message, file);
       }
+    }
+    if (offline) {
+      _syncWaitingReconnectTimer();
+      _emitToast(l10n.queuedUntilOnlineToast(freshPeer.displayName));
     }
   }
 
@@ -2077,6 +2335,10 @@ class AppController extends ChangeNotifier {
   }
 
   void cancelTransfer(ChatMessage message) {
+    if (message.status == MessageStatus.waitingOnline) {
+      cancelWaitingMessage(message);
+      return;
+    }
     _engine?.cancelTransfer(message);
   }
 
@@ -2217,6 +2479,8 @@ class AppController extends ChangeNotifier {
     _shareSub?.cancel();
     _notificationActionSub?.cancel();
     _taskbarErrorResetTimer?.cancel();
+    _waitingReconnectTimer?.cancel();
+    _waitingFilePayloads.clear();
     for (final reqId in _activeRequestNotifIds) {
       unawaited(platformBridge.cancelNotification('req_$reqId'));
     }

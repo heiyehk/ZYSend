@@ -24,6 +24,7 @@ enum MessageType {
 
 enum MessageStatus {
   sending,
+  waitingOnline,
   delivered,
   failed,
   pendingAccept,
@@ -185,9 +186,10 @@ class ChatMessage {
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     final tsMs = (json['timestampMs'] as num?)?.toInt() ?? 0;
     var status = MessageStatus.fromName(json['status'] as String?);
-    // Avoid stuck spinners after app restart.
+    // Avoid stuck spinners or unexpected auto-sends after app restart.
     if (status == MessageStatus.transferring ||
-        status == MessageStatus.sending) {
+        status == MessageStatus.sending ||
+        status == MessageStatus.waitingOnline) {
       status = MessageStatus.cancelled;
     } else if (status == MessageStatus.pendingAccept) {
       status = MessageStatus.cancelled;

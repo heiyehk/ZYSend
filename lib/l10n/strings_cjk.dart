@@ -256,6 +256,13 @@ const Map<String, String> kStringsZh = {
   'notifAcceptShort': '接收',
   'notifAllowShort': '允许',
   'notifCancelTransfer': '取消传输',
+  'statusWaitingOnline': '等待对方上线',
+  'statusWaitingOnlineFile': '等待对方上线后发送',
+  'offlineComposeHint': '对方当前离线，发送后将等待对方上线自动传输',
+  'waitingOnlineBanner': '对方离线 · {count} 条内容等待上线后自动发送',
+  'cancelSend': '取消发送',
+  'cancelAllWaiting': '全部取消',
+  'queuedUntilOnlineToast': '对方离线，已加入等待发送队列（{name}）',
 };
 
 const Map<String, String> kStringsZhHant = {
@@ -514,6 +521,13 @@ const Map<String, String> kStringsZhHant = {
   'notifAcceptShort': '接收',
   'notifAllowShort': '允許',
   'notifCancelTransfer': '取消傳輸',
+  'statusWaitingOnline': '等待對方上線',
+  'statusWaitingOnlineFile': '等待對方上線後傳送',
+  'offlineComposeHint': '對方目前離線，傳送後將等待對方上線自動傳輸',
+  'waitingOnlineBanner': '對方離線 · {count} 則內容等待上線後自動傳送',
+  'cancelSend': '取消傳送',
+  'cancelAllWaiting': '全部取消',
+  'queuedUntilOnlineToast': '對方離線，已加入等待傳送佇列（{name}）',
 };
 
 const Map<String, String> kStringsJa = {
@@ -772,6 +786,13 @@ const Map<String, String> kStringsJa = {
   'notifAcceptShort': '受信',
   'notifAllowShort': '許可',
   'notifCancelTransfer': '中止',
+  'statusWaitingOnline': 'オンライン待ち',
+  'statusWaitingOnlineFile': 'オンライン後に送信',
+  'offlineComposeHint': '相手はオフラインです。オンラインになると自動で送信します',
+  'waitingOnlineBanner': 'オフライン · {count} 件がオンライン待ち',
+  'cancelSend': '送信中止',
+  'cancelAllWaiting': 'すべて中止',
+  'queuedUntilOnlineToast': '{name} のオンライン待ちキューに追加しました',
 };
 
 const Map<String, String> kStringsKo = {
@@ -1030,4 +1051,11 @@ const Map<String, String> kStringsKo = {
   'notifAcceptShort': '수락',
   'notifAllowShort': '허용',
   'notifCancelTransfer': '취소',
+  'statusWaitingOnline': '상대방 온라인 대기 중',
+  'statusWaitingOnlineFile': '온라인 시 자동 전송 대기',
+  'offlineComposeHint': '상대방이 오프라인입니다. 온라인이 되면 자동으로 전송됩니다',
+  'waitingOnlineBanner': '오프라인 · {count}건 전송 대기 중',
+  'cancelSend': '전송 취소',
+  'cancelAllWaiting': '모두 취소',
+  'queuedUntilOnlineToast': '{name}의 온라인 대기열에 추가했습니다',
 };
