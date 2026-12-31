@@ -128,6 +128,7 @@ static void on_dbus_notification_closed(GDBusConnection* /*connection*/,
   guint32 dbus_id = 0;
   guint32 reason = 0;
   g_variant_get(parameters, "(uu)", &dbus_id, &reason);
+  (void)reason;
   if (self->dbus_to_logical == nullptr) {
     return;
   }
@@ -143,8 +144,7 @@ static bool ensure_dbus_notifications(MyApplication* self) {
   if (self->dbus_conn != nullptr) {
     return true;
   }
-  g_autoptr(GError) error = nullptr;
-  self->dbus_conn = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+  self->dbus_conn = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
   if (self->dbus_conn == nullptr) {
     return false;
   }
@@ -238,7 +238,6 @@ static bool show_linux_notification(MyApplication* self, FlValue* args) {
   }
 
   gint32 timeout_ms = ongoing ? 0 : -1;
-  g_autoptr(GError) error = nullptr;
   g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
       self->dbus_conn, "org.freedesktop.Notifications",
       "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
@@ -246,7 +245,7 @@ static bool show_linux_notification(MyApplication* self, FlValue* args) {
       g_variant_new("(susssasa{sv}i)", "ZYSend", replaces_id, "zysend",
                     title.c_str(), body.c_str(), &actions_builder,
                     &hints_builder, timeout_ms),
-      G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 2000, nullptr, &error);
+      G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 2000, nullptr, nullptr);
   if (reply == nullptr) {
     return false;
   }
@@ -318,7 +317,7 @@ static void method_call_cb(FlMethodChannel* /*channel*/,
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(map));
   } else if (g_strcmp0(method, "requestNotificationPermission") == 0) {
     bool ok = ensure_dbus_notifications(self);
-    g_autoptr(FlValue) res = fl_value_new_bool(ok ? TRUE : FALSE);
+    g_autoptr(FlValue) res = fl_value_new_bool(ok);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(res));
   } else if (g_strcmp0(method, "consumePendingNotificationAction") == 0) {
     FlValue* pending = self->pending_action;
@@ -329,7 +328,7 @@ static void method_call_cb(FlMethodChannel* /*channel*/,
     }
   } else if (g_strcmp0(method, "showNotification") == 0) {
     bool ok = show_linux_notification(self, args);
-    g_autoptr(FlValue) res = fl_value_new_bool(ok ? TRUE : FALSE);
+    g_autoptr(FlValue) res = fl_value_new_bool(ok);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(res));
   } else if (g_strcmp0(method, "cancelNotification") == 0) {
     std::string id = lookup_fl_string(args, "id", "");
@@ -338,7 +337,7 @@ static void method_call_cb(FlMethodChannel* /*channel*/,
     }
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(method, "updateTaskbarProgress") == 0) {
-    g_autoptr(FlValue) res = fl_value_new_bool(TRUE);
+    g_autoptr(FlValue) res = fl_value_new_bool(true);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(res));
   } else if (g_strcmp0(method, "bringToFront") == 0) {
     if (self->main_window != nullptr) {
@@ -420,7 +419,7 @@ static void my_application_activate(GApplication* application) {
 
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   self->platform_channel = fl_method_channel_new(
-      fl_engine_get_messenger(fl_view_get_engine(view)),
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
       "io.github.heiyehk.zysend/platform", FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(self->platform_channel,
                                             method_call_cb, self, nullptr);
