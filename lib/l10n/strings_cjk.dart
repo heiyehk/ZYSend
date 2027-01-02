@@ -262,6 +262,7 @@ const Map<String, String> kStringsZh = {
   'statusWaitingOnlineFile': '等待对方上线后发送',
   'offlineComposeHint': '对方当前离线，发送后将等待对方上线自动传输',
   'waitingOnlineBanner': '对方离线 · {count} 条内容等待上线后自动发送',
+  'waitingOnlineBadge': '{count} 条待发送',
   'cancelSend': '取消发送',
   'cancelAllWaiting': '全部取消',
   'queuedUntilOnlineToast': '对方离线，已加入等待发送队列（{name}）',
@@ -294,6 +295,14 @@ const Map<String, String> kStringsZh = {
   'settingMinimizeToTraySubtitle': '默认开启，点击关闭按钮后继续在后台保持连接。',
   'trayShowWindow': '显示 ZYSend',
   'trayQuit': '退出 ZYSend',
+  'settingCache': '应用缓存',
+  'cacheSizeSummary': '{size} · {count} 个临时文件',
+  'cacheEmptySummary': '0 B · 暂无临时缓存',
+  'clearCache': '清理缓存',
+  'clearCacheTitle': '清理缓存',
+  'clearCacheConfirmBody': '将清理 {size} 的临时发送缓存、缩略图和安装包缓存，不影响已保存到下载目录的文件和正在等待发送的文件。',
+  'cacheClearedToast': '已清理 {size} 缓存',
+  'cacheAlreadyEmpty': '当前没有可清理的缓存',
 };
 
 const Map<String, String> kStringsZhHant = {
@@ -558,6 +567,7 @@ const Map<String, String> kStringsZhHant = {
   'statusWaitingOnlineFile': '等待對方上線後傳送',
   'offlineComposeHint': '對方目前離線，傳送後將等待對方上線自動傳輸',
   'waitingOnlineBanner': '對方離線 · {count} 則內容等待上線後自動傳送',
+  'waitingOnlineBadge': '{count} 則待傳送',
   'cancelSend': '取消傳送',
   'cancelAllWaiting': '全部取消',
   'queuedUntilOnlineToast': '對方離線，已加入等待傳送佇列（{name}）',
@@ -590,6 +600,14 @@ const Map<String, String> kStringsZhHant = {
   'settingMinimizeToTraySubtitle': '預設開啟，點擊關閉按鈕後繼續在背景保持連線。',
   'trayShowWindow': '顯示 ZYSend',
   'trayQuit': '結束 ZYSend',
+  'settingCache': '應用快取',
+  'cacheSizeSummary': '{size} · {count} 個暫存檔案',
+  'cacheEmptySummary': '0 B · 暫無暫存快取',
+  'clearCache': '清理快取',
+  'clearCacheTitle': '清理快取',
+  'clearCacheConfirmBody': '將清理 {size} 的暫存傳送快取、縮圖與安裝包快取，不影響已儲存至下載資料夾的檔案與等待傳送的檔案。',
+  'cacheClearedToast': '已清理 {size} 快取',
+  'cacheAlreadyEmpty': '目前沒有可清理的快取',
 };
 
 const Map<String, String> kStringsJa = {
@@ -854,6 +872,7 @@ const Map<String, String> kStringsJa = {
   'statusWaitingOnlineFile': 'オンライン後に送信',
   'offlineComposeHint': '相手はオフラインです。オンラインになると自動で送信します',
   'waitingOnlineBanner': 'オフライン · {count} 件がオンライン待ち',
+  'waitingOnlineBadge': '{count} 件待機',
   'cancelSend': '送信中止',
   'cancelAllWaiting': 'すべて中止',
   'queuedUntilOnlineToast': '{name} のオンライン待ちキューに追加しました',
@@ -886,6 +905,14 @@ const Map<String, String> kStringsJa = {
   'settingMinimizeToTraySubtitle': '既定で有効。閉じるボタン後もバックグラウンドで接続を維持します。',
   'trayShowWindow': 'ZYSend を表示',
   'trayQuit': 'ZYSend を終了',
+  'settingCache': 'キャッシュ',
+  'cacheSizeSummary': '{size}・一時ファイル {count} 件',
+  'cacheEmptySummary': '0 B・一時キャッシュはありません',
+  'clearCache': 'キャッシュを消去',
+  'clearCacheTitle': 'キャッシュを消去',
+  'clearCacheConfirmBody': '送信一時ファイル・サムネイル・インストーラーキャッシュ（{size}）を削除します。ダウンロード先へ保存済みのファイルや送信待機中のファイルには影響しません。',
+  'cacheClearedToast': '{size} のキャッシュを消去しました',
+  'cacheAlreadyEmpty': '消去できるキャッシュはありません',
 };
 
 const Map<String, String> kStringsKo = {
@@ -1150,6 +1177,7 @@ const Map<String, String> kStringsKo = {
   'statusWaitingOnlineFile': '온라인 시 자동 전송 대기',
   'offlineComposeHint': '상대방이 오프라인입니다. 온라인이 되면 자동으로 전송됩니다',
   'waitingOnlineBanner': '오프라인 · {count}건 전송 대기 중',
+  'waitingOnlineBadge': '{count}건 대기',
   'cancelSend': '전송 취소',
   'cancelAllWaiting': '모두 취소',
   'queuedUntilOnlineToast': '{name}의 온라인 대기열에 추가했습니다',
@@ -1182,4 +1210,12 @@ const Map<String, String> kStringsKo = {
   'settingMinimizeToTraySubtitle': '기본으로 켜져 있으며 닫기 후에도 백그라운드에서 연결을 유지합니다.',
   'trayShowWindow': 'ZYSend 표시',
   'trayQuit': 'ZYSend 종료',
+  'settingCache': '앱 캐시',
+  'cacheSizeSummary': '{size} · 임시 파일 {count}개',
+  'cacheEmptySummary': '0 B · 임시 캐시 없음',
+  'clearCache': '캐시 정리',
+  'clearCacheTitle': '캐시 정리',
+  'clearCacheConfirmBody': '임시 전송 캐시, 썸네일 및 설치 파일 캐시({size})를 삭제합니다. 다운로드 폴더에 저장된 파일이나 전송 대기 중인 파일에는 영향을 주지 않습니다.',
+  'cacheClearedToast': '캐시 {size}를 정리했습니다',
+  'cacheAlreadyEmpty': '정리할 캐시가 없습니다',
 };

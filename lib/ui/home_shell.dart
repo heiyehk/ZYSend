@@ -95,12 +95,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       final payload = await widget.controller.platformBridge.readRichClipboard();
       if (!mounted) return;
       if (payload == null || payload.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(context.l10n.clipboardEmpty),
-            duration: const Duration(seconds: 2),
-          ),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(context.l10n.clipboardEmpty),
+              duration: const Duration(seconds: 2),
+            ),
+          );
         return;
       }
       PeerDevice? targetPeer;
@@ -383,12 +385,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     widget.controller.clearToast();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          duration: const Duration(seconds: 3),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(msg),
+            duration: const Duration(seconds: 3),
+          ),
+        );
     });
   }
 

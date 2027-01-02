@@ -2452,24 +2452,28 @@ class _FileTransferCard extends StatelessWidget {
       mimeType: message.mimeType,
     );
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(ok ? l10n.imageCopied : l10n.imageCopyFailed),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(ok ? l10n.imageCopied : l10n.imageCopyFailed),
+          duration: const Duration(seconds: 2),
+        ),
+      );
   }
 
   Future<void> _copyFile(BuildContext context, String path) async {
     final l10n = context.l10n;
     final ok = await controller.platformBridge.copyFileToClipboard(path);
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(ok ? l10n.fileCopied : l10n.fileCopyFailed),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(ok ? l10n.fileCopied : l10n.fileCopyFailed),
+          duration: const Duration(seconds: 2),
+        ),
+      );
   }
 
   Future<void> _openFile(BuildContext context) async {

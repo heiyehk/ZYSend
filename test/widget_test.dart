@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zysend/core/format_utils.dart';
 import 'package:zysend/core/platform_bridge.dart';
 import 'package:zysend/core/subnet_utils.dart';
 import 'package:zysend/main.dart';
@@ -848,7 +849,7 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
 
-    expect(find.text('ZYSend v0.0.9'), findsOneWidget);
+    expect(find.text('ZYSend v0.0.10'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('完全免费且开源 · 暂未上架任何应用商店'), findsOneWidget);
     expect(find.text('github.com/heiyehk/ZYSend'), findsOneWidget);
@@ -1366,6 +1367,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.waitingOnlineCountFor(peer.id), 2);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byTooltip('2 条待发送'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byTooltip('2 条待发送'),
+        matching: find.text('2'),
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('2 条内容等待上线后自动发送'), findsOneWidget);
     expect(find.text('等待对方上线'), findsOneWidget);
     expect(find.text('取消发送'), findsNWidgets(2));
@@ -1375,12 +1385,22 @@ void main() {
     await tester.tap(find.text('取消发送').first);
     await tester.pumpAndSettle();
     expect(controller.waitingOnlineCountFor(peer.id), 1);
+    expect(find.byTooltip('1 条待发送'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byTooltip('1 条待发送'),
+        matching: find.text('1'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('已取消'), findsOneWidget);
 
     // Cancel remaining via banner button.
     await tester.tap(find.text('全部取消'));
     await tester.pumpAndSettle();
     expect(controller.waitingOnlineCountFor(peer.id), 0);
+    expect(find.byTooltip('1 条待发送'), findsNothing);
+    expect(find.byTooltip('2 条待发送'), findsNothing);
     expect(find.textContaining('对方当前离线'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -2036,6 +2056,77 @@ void main() {
         .first;
     final mobileWidth = tester.getSize(mobileBubble).width;
     expect(mobileWidth <= 300.0, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('settings shows recorded cache size and clears cache on confirm',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final tempRoot = Directory.systemTemp.createTempSync('zysend_wcache_');
+    addTearDown(() {
+      try {
+        if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final cacheDir =
+        Directory('${tempRoot.path}${Platform.pathSeparator}cache');
+    final outgoingDir =
+        Directory('${cacheDir.path}${Platform.pathSeparator}outgoing');
+    outgoingDir.createSync(recursive: true);
+    final dummyFile =
+        File('${outgoingDir.path}${Platform.pathSeparator}tmp.bin');
+    dummyFile.writeAsBytesSync(List<int>.filled(4096, 9));
+
+    final controller = _buildTestController(
+      platformBridge: PlatformBridge(
+        appDataDirOverride: tempRoot,
+        cacheDirOverride: cacheDir,
+      ),
+    );
+    await tester.runAsync(() => controller.refreshCacheStats());
+
+    await tester.pumpWidget(ZYSendApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('应用缓存'), findsOneWidget);
+    expect(find.text('${formatBytes(4096)} · 1 个临时文件'), findsOneWidget);
+
+    await tester.tap(find.text('清理缓存'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, '清理缓存'),
+      ),
+    );
+    await tester.pump();
+    for (var i = 0;
+        i < 80 &&
+            (dummyFile.existsSync() ||
+                controller.cacheSizeBytes > 0 ||
+                controller.isClearingCache);
+        i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    expect(dummyFile.existsSync(), isFalse);
+    expect(controller.isClearingCache, isFalse);
+    expect(controller.cacheSizeBytes, 0);
+    expect(find.text('0 B · 暂无临时缓存'), findsOneWidget);
+    final clearBtn = find.widgetWithText(TextButton, '清理缓存');
+    expect(tester.widget<TextButton>(clearBtn).onPressed, isNull);
     expect(tester.takeException(), isNull);
   });
 }

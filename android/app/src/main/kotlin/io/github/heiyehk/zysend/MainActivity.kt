@@ -13,8 +13,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.drawable.Icon
+import android.media.ExifInterface
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -144,6 +148,39 @@ class MainActivity : FlutterActivity() {
                 }
                 "getAppDataDir" -> {
                     result.success(filesDir.absolutePath)
+                }
+                "getCacheDir" -> {
+                    result.success(cacheDir.absolutePath)
+                }
+                "createImageThumbnail" -> {
+                    val sourcePath = call.argument<String>("sourcePath")
+                    val maxDimension = call.argument<Int>("maxDimension") ?: 720
+                    val quality = call.argument<Int>("quality") ?: 78
+                    if (sourcePath.isNullOrBlank()) {
+                        result.success(null)
+                    } else {
+                        ioExecutor.execute {
+                            val thumb = createImageThumbnailSync(
+                                File(sourcePath),
+                                maxDimension,
+                                quality
+                            )
+                            mainHandler.post { result.success(thumb) }
+                        }
+                    }
+                }
+                "deletePublicFile" -> {
+                    val contentUri = call.argument<String>("contentUri")
+                    if (contentUri.isNullOrBlank()) {
+                        result.success(false)
+                    } else {
+                        val deleted = try {
+                            contentResolver.delete(Uri.parse(contentUri), null, null) > 0
+                        } catch (_: Exception) {
+                            false
+                        }
+                        result.success(deleted)
+                    }
                 }
                 "getDeviceInfo" -> {
                     result.success(queryDeviceInfo())
@@ -546,11 +583,24 @@ class MainActivity : FlutterActivity() {
                         }
                         contentResolver.update(uri, doneValues, null, null)
 
+                        val thumbPath = if (isImageMimeOrName(resolvedMime, sanitizedName)) {
+                            createImageThumbnailSync(sourceFile)
+                        } else {
+                            null
+                        }
+                        val sourceDeleted = try {
+                            sourceFile.delete() || !sourceFile.exists()
+                        } catch (_: Exception) {
+                            !sourceFile.exists()
+                        }
+
                         mainHandler.post {
                             result.success(
                                 mapOf(
                                     "displayPath" to "Download/ZYSend/$sanitizedName",
-                                    "contentUri" to uri.toString()
+                                    "contentUri" to uri.toString(),
+                                    "localPath" to (thumbPath ?: ""),
+                                    "sourceDeleted" to sourceDeleted
                                 )
                             )
                         }
@@ -572,11 +622,18 @@ class MainActivity : FlutterActivity() {
                             output.flush()
                         }
                     }
+                    val sourceDeleted = try {
+                        sourceFile.delete() || !sourceFile.exists()
+                    } catch (_: Exception) {
+                        !sourceFile.exists()
+                    }
                     mainHandler.post {
                         result.success(
                             mapOf(
                                 "displayPath" to dest.absolutePath,
-                                "contentUri" to ""
+                                "contentUri" to "",
+                                "localPath" to dest.absolutePath,
+                                "sourceDeleted" to sourceDeleted
                             )
                         )
                     }
@@ -627,19 +684,141 @@ class MainActivity : FlutterActivity() {
         startActivity(intent)
     }
 
+    private fun isImageMimeOrName(mimeType: String, fileName: String): Boolean {
+        if (mimeType.startsWith("image/", ignoreCase = true)) return true
+        val lower = fileName.lowercase()
+        return lower.endsWith(".jpg") ||
+            lower.endsWith(".jpeg") ||
+            lower.endsWith(".png") ||
+            lower.endsWith(".webp") ||
+            lower.endsWith(".gif") ||
+            lower.endsWith(".bmp") ||
+            lower.endsWith(".heic") ||
+            lower.endsWith(".heif")
+    }
+
+    private fun isContentUriReadable(uri: Uri): Boolean {
+        return try {
+            contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun createImageThumbnailSync(
+        sourceFile: File,
+        maxDimension: Int = 720,
+        quality: Int = 78
+    ): String? {
+        if (!sourceFile.exists() || maxDimension <= 0) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            var sampleSize = 1
+            while ((srcW / sampleSize) > maxDimension * 2 ||
+                (srcH / sampleSize) > maxDimension * 2
+            ) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+            }
+            var bitmap = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts)
+                ?: return null
+
+            val orientation = try {
+                ExifInterface(sourceFile.absolutePath).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } catch (_: Exception) {
+                ExifInterface.ORIENTATION_NORMAL
+            }
+
+            val matrix = Matrix()
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    matrix.postRotate(90f)
+                    matrix.postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    matrix.postRotate(270f)
+                    matrix.postScale(-1f, 1f)
+                }
+            }
+            if (!matrix.isIdentity) {
+                val rotated = Bitmap.createBitmap(
+                    bitmap,
+                    0,
+                    0,
+                    bitmap.width,
+                    bitmap.height,
+                    matrix,
+                    true
+                )
+                if (rotated != bitmap) {
+                    bitmap.recycle()
+                    bitmap = rotated
+                }
+            }
+
+            val longest = maxOf(bitmap.width, bitmap.height)
+            if (longest > maxDimension) {
+                val scale = maxDimension.toFloat() / longest.toFloat()
+                val targetW = maxOf(1, (bitmap.width * scale).toInt())
+                val targetH = maxOf(1, (bitmap.height * scale).toInt())
+                val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                if (scaled != bitmap) {
+                    bitmap.recycle()
+                    bitmap = scaled
+                }
+            }
+
+            val thumbsDir = File(cacheDir, "thumbs").apply { mkdirs() }
+            val thumbFile = File(thumbsDir, "${UUID.randomUUID()}.jpg")
+            try {
+                FileOutputStream(thumbFile).use { out ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 95), out)) {
+                        thumbFile.delete()
+                        return null
+                    }
+                    out.flush()
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            if (thumbFile.exists() && thumbFile.length() > 0L) thumbFile.absolutePath else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun resolveSharableUri(filePath: String?, contentUri: String?): Uri? {
+        if (!contentUri.isNullOrBlank()) {
+            val uri = Uri.parse(contentUri)
+            return if (isContentUriReadable(uri)) uri else null
+        }
         if (!filePath.isNullOrBlank()) {
             val file = File(filePath)
             if (file.exists()) {
                 try {
                     return FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
                 } catch (_: Exception) {
-                    // Fall back to contentUri if path is outside FileProvider roots.
+                    return null
                 }
             }
-        }
-        if (!contentUri.isNullOrBlank()) {
-            return Uri.parse(contentUri)
         }
         return null
     }
@@ -693,38 +872,13 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun openFile(
-        filePath: String?,
-        contentUri: String?,
-        mimeType: String,
+    private fun launchFileWithPermissionCheck(
+        uri: Uri,
+        resolvedMime: String,
+        isApk: Boolean,
         result: MethodChannel.Result
     ) {
         try {
-            val isApk = isApkTarget(filePath, contentUri, mimeType)
-            val uri: Uri = if (isApk && !filePath.isNullOrBlank() && File(filePath).exists()) {
-                FileProvider.getUriForFile(this, "${packageName}.fileprovider", File(filePath))
-            } else if (!contentUri.isNullOrBlank()) {
-                Uri.parse(contentUri)
-            } else if (!filePath.isNullOrBlank()) {
-                val file = File(filePath)
-                if (!file.exists()) {
-                    result.error("NOT_FOUND", "File does not exist", null)
-                    return
-                }
-                FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
-            } else {
-                result.error("INVALID_ARGS", "Missing file path", null)
-                return
-            }
-
-            val resolvedMime = if (isApk) {
-                "application/vnd.android.package-archive"
-            } else if (mimeType.isBlank()) {
-                "*/*"
-            } else {
-                mimeType
-            }
-
             if (isApk &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 !packageManager.canRequestPackageInstalls()
@@ -751,6 +905,123 @@ class MainActivity : FlutterActivity() {
 
             launchViewIntent(uri, resolvedMime)
             result.success(true)
+        } catch (_: ActivityNotFoundException) {
+            result.error("NO_APP", "No app found to open this file type", null)
+        } catch (e: Exception) {
+            result.error("OPEN_ERROR", e.message ?: "Failed to open file", null)
+        }
+    }
+
+    private fun openFile(
+        filePath: String?,
+        contentUri: String?,
+        mimeType: String,
+        result: MethodChannel.Result
+    ) {
+        try {
+            val isApk = isApkTarget(filePath, contentUri, mimeType)
+            val resolvedMime = if (isApk) {
+                "application/vnd.android.package-archive"
+            } else if (mimeType.isBlank()) {
+                "*/*"
+            } else {
+                mimeType
+            }
+
+            if (isApk) {
+                if (!filePath.isNullOrBlank() && File(filePath).exists()) {
+                    val uri = FileProvider.getUriForFile(
+                        this,
+                        "${packageName}.fileprovider",
+                        File(filePath)
+                    )
+                    launchFileWithPermissionCheck(uri, resolvedMime, true, result)
+                    return
+                }
+                if (!contentUri.isNullOrBlank()) {
+                    val srcUri = Uri.parse(contentUri)
+                    ioExecutor.execute {
+                        try {
+                            val inputStream = contentResolver.openInputStream(srcUri)
+                                ?: run {
+                                    mainHandler.post {
+                                        result.error("NOT_FOUND", "File does not exist", null)
+                                    }
+                                    return@execute
+                                }
+                            val installDir = File(cacheDir, "install").apply { mkdirs() }
+                            installDir.listFiles()?.forEach { old ->
+                                try {
+                                    old.deleteRecursively()
+                                } catch (_: Exception) {}
+                            }
+                            var metaName = sanitizeFileName(queryUriMeta(srcUri).name)
+                            if (!metaName.lowercase().endsWith(".apk")) {
+                                metaName = "$metaName.apk"
+                            }
+                            val targetApk = File(installDir, metaName)
+                            val buffer = ByteArray(BUFFER_SIZE)
+                            inputStream.use { input ->
+                                FileOutputStream(targetApk).use { output ->
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read <= 0) break
+                                        output.write(buffer, 0, read)
+                                    }
+                                    output.flush()
+                                }
+                            }
+                            mainHandler.post {
+                                try {
+                                    val apkUri = FileProvider.getUriForFile(
+                                        this,
+                                        "${packageName}.fileprovider",
+                                        targetApk
+                                    )
+                                    launchFileWithPermissionCheck(
+                                        apkUri,
+                                        resolvedMime,
+                                        true,
+                                        result
+                                    )
+                                } catch (e: Exception) {
+                                    result.error("OPEN_ERROR", e.message ?: "Failed to open file", null)
+                                }
+                            }
+                        } catch (_: Exception) {
+                            mainHandler.post {
+                                result.error("NOT_FOUND", "File does not exist", null)
+                            }
+                        }
+                    }
+                    return
+                }
+                result.error("NOT_FOUND", "File does not exist", null)
+                return
+            }
+
+            if (!contentUri.isNullOrBlank()) {
+                val uri = Uri.parse(contentUri)
+                if (!isContentUriReadable(uri)) {
+                    result.error("NOT_FOUND", "File does not exist", null)
+                    return
+                }
+                launchFileWithPermissionCheck(uri, resolvedMime, false, result)
+                return
+            }
+
+            if (!filePath.isNullOrBlank()) {
+                val file = File(filePath)
+                if (!file.exists()) {
+                    result.error("NOT_FOUND", "File does not exist", null)
+                    return
+                }
+                val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+                launchFileWithPermissionCheck(uri, resolvedMime, false, result)
+                return
+            }
+
+            result.error("INVALID_ARGS", "Missing file path", null)
         } catch (_: ActivityNotFoundException) {
             result.error("NO_APP", "No app found to open this file type", null)
         } catch (e: Exception) {

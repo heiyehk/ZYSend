@@ -327,6 +327,7 @@ class TransferEngine {
     String? displayPath,
     String? errorMessage,
     bool clearError,
+    bool clearLocalPath,
   })? onMessageUpdated;
 
   HttpServer? _server;
@@ -1343,6 +1344,12 @@ class TransferEngine {
         incoming.mimeType,
       );
 
+      final effectiveLocalPath = savedPublic?.sourceDeleted == true
+          ? savedPublic?.localPath
+          : finalTarget.path;
+      final shouldClearLocalPath = savedPublic?.sourceDeleted == true &&
+          (effectiveLocalPath == null || effectiveLocalPath.isEmpty);
+
       incoming.completed = true;
       _incomingTransfers.remove(transferId);
 
@@ -1352,10 +1359,11 @@ class TransferEngine {
         status: MessageStatus.completed,
         transferredBytes: received,
         speedBytesPerSec: 0,
-        localPath: finalTarget.path,
+        localPath: effectiveLocalPath,
         contentUri: savedPublic?.contentUri,
         displayPath: savedPublic?.displayPath ?? finalTarget.path,
         clearError: true,
+        clearLocalPath: shouldClearLocalPath,
       );
 
       _connections[incoming.peerId]?.sendJson({
@@ -1998,6 +2006,11 @@ class TransferEngine {
               p.basename(finalTarget.path),
               incoming.mimeType,
             );
+            final effectiveLocalPath = savedPublic?.sourceDeleted == true
+                ? savedPublic?.localPath
+                : finalTarget.path;
+            final shouldClearLocalPath = savedPublic?.sourceDeleted == true &&
+                (effectiveLocalPath == null || effectiveLocalPath.isEmpty);
             incoming.completed = true;
             _incomingTransfers.remove(transferId);
             onMessageUpdated?.call(
@@ -2006,10 +2019,11 @@ class TransferEngine {
               status: MessageStatus.completed,
               transferredBytes: incoming.wsReceivedBytes,
               speedBytesPerSec: 0,
-              localPath: finalTarget.path,
+              localPath: effectiveLocalPath,
               contentUri: savedPublic?.contentUri,
               displayPath: savedPublic?.displayPath ?? finalTarget.path,
               clearError: true,
+              clearLocalPath: shouldClearLocalPath,
             );
             conn.sendJson({
               'type': 'file_ws_ack',
@@ -2870,6 +2884,12 @@ class TransferEngine {
         incoming.mimeType,
       );
 
+      final effectiveLocalPath = savedPublic?.sourceDeleted == true
+          ? savedPublic?.localPath
+          : finalTarget.path;
+      final shouldClearLocalPath = savedPublic?.sourceDeleted == true &&
+          (effectiveLocalPath == null || effectiveLocalPath.isEmpty);
+
       incoming.completed = true;
       _incomingTransfers.remove(incoming.transferId);
 
@@ -2879,10 +2899,11 @@ class TransferEngine {
         status: MessageStatus.completed,
         transferredBytes: totalSize,
         speedBytesPerSec: 0,
-        localPath: finalTarget.path,
+        localPath: effectiveLocalPath,
         contentUri: savedPublic?.contentUri,
         displayPath: savedPublic?.displayPath ?? finalTarget.path,
         clearError: true,
+        clearLocalPath: shouldClearLocalPath,
       );
 
       conn.sendJson({
@@ -3014,6 +3035,12 @@ class TransferEngine {
           incoming.mimeType,
         );
 
+        final effectiveLocalPath = savedPublic?.sourceDeleted == true
+            ? savedPublic?.localPath
+            : finalTarget.path;
+        final shouldClearLocalPath = savedPublic?.sourceDeleted == true &&
+            (effectiveLocalPath == null || effectiveLocalPath.isEmpty);
+
         incoming.completed = true;
         _incomingTransfers.remove(incoming.transferId);
 
@@ -3023,10 +3050,11 @@ class TransferEngine {
           status: MessageStatus.completed,
           transferredBytes: received,
           speedBytesPerSec: 0,
-          localPath: finalTarget.path,
+          localPath: effectiveLocalPath,
           contentUri: savedPublic?.contentUri,
           displayPath: savedPublic?.displayPath ?? finalTarget.path,
           clearError: true,
+          clearLocalPath: shouldClearLocalPath,
         );
 
         conn.sendJson({

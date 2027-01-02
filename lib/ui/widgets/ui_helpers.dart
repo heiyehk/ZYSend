@@ -115,12 +115,14 @@ Future<T?> showAnchoredMenu<T>(
 /// Copies [text] to the system clipboard and displays a brief [message] toast.
 void copyWithFeedback(BuildContext context, String text, String message) {
   Clipboard.setData(ClipboardData(text: text));
-  ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(
-      content: Text(message),
-      duration: const Duration(seconds: 2),
-    ),
-  );
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 2),
+      ),
+    );
 }
 
 /// Opens the shared dialog to rename the local device alias.
@@ -142,14 +144,6 @@ Future<void> showEditSelfAliasDialog(
     return;
   }
   await controller.updateSettings(controller.settings.copyWith(alias: saved));
-  if (showUpdatedToast && context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(context.l10n.nicknameUpdated),
-        duration: const Duration(seconds: 2),
-      ),
-    );
-  }
 }
 
 class _EditSelfAliasDialog extends StatefulWidget {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../core/format_utils.dart';
@@ -10,6 +11,7 @@ import '../core/subnet_utils.dart';
 import '../core/tls_certificate.dart';
 import '../l10n/app_localizations.dart';
 import '../models/app_settings.dart';
+import '../models/cache_stats.dart';
 import '../models/chat_message.dart';
 import '../models/device.dart';
 import '../models/message_group.dart';
@@ -89,6 +91,7 @@ class AppController extends ChangeNotifier {
     this._deviceModel = 'Windows PC',
     this._nativeDeviceName = 'HEIYEHK',
     this.debugAllowOfflineRecall = false,
+    CacheStats? initialCacheStats,
     String localCertFingerprint =
         'A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90',
   })  : platformBridge = platformBridge ?? PlatformBridge(),
@@ -99,6 +102,7 @@ class AppController extends ChangeNotifier {
         _settings = settings,
         _boundPort = settings.port,
         _saveDirectoryPath = 'C:\\Users\\Test\\Downloads\\ZYSend',
+        _cacheStats = initialCacheStats ?? const CacheStats(),
         _tlsIdentity = TlsIdentity(
           certPem: '',
           keyPem: '',
@@ -145,7 +149,7 @@ class AppController extends ChangeNotifier {
     });
   }
 
-  static const String appVersion = '0.0.9';
+  static const String appVersion = '0.0.10';
   static const int defaultMessagePageSize = 30;
 
   final PlatformBridge platformBridge;
@@ -196,6 +200,9 @@ class AppController extends ChangeNotifier {
   int _boundPort = 53318;
   List<LocalInterfaceInfo> _interfaces = const <LocalInterfaceInfo>[];
   String _saveDirectoryPath = '';
+  CacheStats _cacheStats = const CacheStats();
+  bool _isClearingCache = false;
+  Future<CacheStats>? _cacheScanInFlight;
   final Map<String, PeerDevice> _peers = {};
   final Map<String, List<ChatMessage>> _conversations = {};
   final Map<String, List<MessageGroup>> _groupsByPeer = {};
@@ -228,6 +235,10 @@ class AppController extends ChangeNotifier {
   List<LocalInterfaceInfo> get interfaces => _interfaces;
   List<String> get localIps => _interfaces.map((e) => e.ip).toList();
   String get saveDirectoryPath => _saveDirectoryPath;
+  CacheStats get cacheStats => _cacheStats;
+  int get cacheSizeBytes => _cacheStats.sizeBytes;
+  int get cacheFileCount => _cacheStats.fileCount;
+  bool get isClearingCache => _isClearingCache;
   ScanState get scanState => scanStateNotifier.value;
   String? get selectedPeerId => _selectedPeerId;
   String? get toastMessage => _toastMessage;
@@ -851,7 +862,7 @@ class AppController extends ChangeNotifier {
     list[idx] = cleanName == existing.name
         ? existing.copyWith(clearLocalName: true)
         : existing.copyWith(localName: cleanName);
-    _emitToast(l10n.messageGroupRenamedToast);
+    notifyListeners();
     await _storage.saveMessageGroups(peerId, list);
     return true;
   }
@@ -859,16 +870,14 @@ class AppController extends ChangeNotifier {
   Future<void> deleteMessageGroup(String peerId, String groupId) async {
     final groups = _groupsByPeer[peerId];
     final groupIdx = groups?.indexWhere((g) => g.id == groupId) ?? -1;
-    final removedGroup =
-        (groups != null && groupIdx >= 0) ? groups[groupIdx] : null;
-    final displayName = removedGroup?.displayName ??
-        groupDisplayNameFor(peerId, groupId) ??
-        groupId;
 
     final list = _conversations[peerId];
+    List<String?> removedPaths = const <String?>[];
+    Future<void>? saveMessagesFuture;
     if (list != null) {
       final toDelete =
           list.where((m) => m.groupId == groupId).toList(growable: false);
+      removedPaths = toDelete.map((m) => m.localPath).toList(growable: false);
       for (final msg in toDelete) {
         if (msg.status == MessageStatus.waitingOnline) {
           _waitingFilePayloads.remove(msg.id);
@@ -878,7 +887,7 @@ class AppController extends ChangeNotifier {
         }
       }
       list.removeWhere((m) => m.groupId == groupId);
-      unawaited(_storage.saveMessages(peerId, list));
+      saveMessagesFuture = _storage.saveMessages(peerId, list);
     }
 
     _removePendingRequestsWhere(
@@ -903,7 +912,13 @@ class AppController extends ChangeNotifier {
     _syncWaitingReconnectTimer();
     _syncTaskbarProgress();
     unawaited(_persistKnownPeers());
-    _emitToast(l10n.messageGroupDeletedToast(displayName));
+    notifyListeners();
+    if (saveMessagesFuture != null) {
+      await saveMessagesFuture;
+    }
+    if (removedPaths.isNotEmpty) {
+      unawaited(_deleteManagedFilesIfUnused(removedPaths));
+    }
   }
 
   void _ensureGroupForMessage(ChatMessage msg, {bool persist = true}) {
@@ -999,22 +1014,26 @@ class AppController extends ChangeNotifier {
     }
     if (added) {
       notifyListeners();
+      unawaited(refreshCacheStats());
     }
   }
 
   void removeStagedFile(String peerId, int index) {
     final list = _stagedFiles[peerId];
     if (list == null || index < 0 || index >= list.length) return;
-    list.removeAt(index);
+    final removed = list.removeAt(index);
     if (list.isEmpty) {
       _stagedFiles.remove(peerId);
     }
     notifyListeners();
+    unawaited(_deleteManagedFilesIfUnused([removed.path]));
   }
 
   void clearStagedFiles(String peerId) {
-    if (_stagedFiles.remove(peerId) != null) {
+    final removed = _stagedFiles.remove(peerId);
+    if (removed != null) {
       notifyListeners();
+      unawaited(_deleteManagedFilesIfUnused(removed.map((f) => f.path)));
     }
   }
 
@@ -1063,6 +1082,10 @@ class AppController extends ChangeNotifier {
     final saveDir = await _resolveSaveDirectory();
     _saveDirectoryPath = saveDir.path;
 
+    _cacheStats = await _storage.loadCacheStats();
+    await _cleanupStartupCache();
+    unawaited(refreshCacheStats());
+
     final pinned = await _storage.loadPinnedPeers();
     for (final peer in pinned) {
       _peers[peer.id] = peer;
@@ -1074,7 +1097,6 @@ class AppController extends ChangeNotifier {
     });
     _shareSub = platformBridge.onIncomingShare.listen((payload) {
       _pendingShare = payload;
-      _emitToast(l10n.pendingShareReceived);
       notifyListeners();
     });
 
@@ -1747,6 +1769,7 @@ class AppController extends ChangeNotifier {
     String? displayPath,
     String? errorMessage,
     bool clearError = false,
+    bool clearLocalPath = false,
   }) {
     final list = _conversations[peerId];
     if (list == null) return;
@@ -1763,9 +1786,12 @@ class AppController extends ChangeNotifier {
       displayPath: displayPath,
       errorMessage: errorMessage,
       clearError: clearError,
+      clearLocalPath: clearLocalPath,
     );
     list[idx] = next;
-    if (localPath != null && localPath.isNotEmpty) {
+    if (clearLocalPath) {
+      invalidateFileExists(prev.localPath);
+    } else if (localPath != null && localPath.isNotEmpty) {
       invalidateFileExists(localPath);
     }
     final movedForAccept = prev.isOutgoing &&
@@ -1804,6 +1830,13 @@ class AppController extends ChangeNotifier {
       _removePendingRequestsWhere((r) => r.message.id == messageId);
       if (next.isFileLike) {
         _notifyTransferTerminal(peerId, next);
+        if (next.isOutgoing &&
+            (status == MessageStatus.completed ||
+                status == MessageStatus.rejected)) {
+          unawaited(_cleanupOutgoingCacheOnTerminal(peerId, next));
+        } else {
+          unawaited(refreshCacheStats());
+        }
       }
     }
     if (status == MessageStatus.failed &&
@@ -1839,6 +1872,7 @@ class AppController extends ChangeNotifier {
   Future<void> onAppResumed() async {
     if (!_initialized || !_autoStartNetwork) return;
     invalidateFileExists();
+    unawaited(refreshCacheStats());
     await refreshInterfaces();
     if (!_serverRunning) return;
     if (platformBridge.isWindows) {
@@ -1869,9 +1903,7 @@ class AppController extends ChangeNotifier {
     final connected = await _connectPeer(peer);
     if (connected != null && !connected.certificateMismatch) {
       _upsertPeer(connected, keepOnlineIfConnected: true);
-      final name = _peers[peerId]?.displayName ?? connected.alias;
       _log('Connected ${connected.alias} (${connected.ip}:${connected.port})');
-      _emitToast(l10n.reconnectedToast(name));
       return true;
     }
     final detail = engine.lastError;
@@ -1886,11 +1918,7 @@ class AppController extends ChangeNotifier {
   }) {
     if (payload.isEmpty) return;
     _pendingShare = payload;
-    if (showToast) {
-      _emitToast(l10n.pastedSelectPeer);
-    } else {
-      notifyListeners();
-    }
+    notifyListeners();
   }
 
   Future<void> handlePastePayload(
@@ -1929,9 +1957,15 @@ class AppController extends ChangeNotifier {
   }
 
   void clearPendingShare() {
-    if (_pendingShare == null) return;
+    final removed = _pendingShare;
+    if (removed == null) return;
     _pendingShare = null;
     notifyListeners();
+    if (removed.files.isNotEmpty) {
+      unawaited(
+        _deleteManagedFilesIfUnused(removed.files.map((f) => f.path)),
+      );
+    }
   }
 
   Future<void> setWindowsSendToEnabled(bool enabled) async {
@@ -1939,9 +1973,6 @@ class AppController extends ChangeNotifier {
       final result = await platformBridge.setWindowsSendToEnabled(enabled);
       _windowsSendToEnabled = result;
       notifyListeners();
-      _emitToast(
-        result ? l10n.sendToEnabledToast : l10n.sendToDisabledToast,
-      );
     } catch (e) {
       _emitToast(l10n.sendToFailedToast('$e'));
     }
@@ -2049,7 +2080,6 @@ class AppController extends ChangeNotifier {
       _upsertPeer(connected, keepOnlineIfConnected: true);
       unawaited(_flushWaitingOnlineMessages(peerId));
     }
-    _emitToast(l10n.certificateTrustedToast);
   }
 
   bool _isPeerOfflineForSend(PeerDevice peer) {
@@ -2273,14 +2303,12 @@ class AppController extends ChangeNotifier {
       }
     }
     notifyListeners();
-    _emitToast(l10n.certRegeneratedToast);
   }
 
   Future<void> clearTrustedFingerprints() async {
     _trustedFingerprints.clear();
     await _storage.saveTrustedFingerprints(_trustedFingerprints);
     notifyListeners();
-    _emitToast(l10n.trustedClearedToast);
   }
 
   Future<void> sendText(
@@ -2314,7 +2342,6 @@ class AppController extends ChangeNotifier {
 
     if (offline) {
       _syncWaitingReconnectTimer();
-      _emitToast(l10n.queuedUntilOnlineToast(freshPeer.displayName));
       return;
     }
 
@@ -2349,7 +2376,6 @@ class AppController extends ChangeNotifier {
 
     if (offline) {
       _syncWaitingReconnectTimer();
-      _emitToast(l10n.queuedUntilOnlineToast(peer.displayName));
       return;
     }
 
@@ -2409,7 +2435,6 @@ class AppController extends ChangeNotifier {
     if (offline) {
       _waitingFilePayloads[updated.id] = picked;
       _syncWaitingReconnectTimer();
-      _emitToast(l10n.queuedUntilOnlineToast(peer.displayName));
       return;
     }
 
@@ -2462,20 +2487,32 @@ class AppController extends ChangeNotifier {
       final idx = list.indexWhere((m) => m.id == messageId);
       if (idx >= 0) {
         final msg = list[idx];
-        final path = msg.localPath;
-        if (!msg.isOutgoing &&
-            path != null &&
-            path.isNotEmpty &&
-            _saveDirectoryPath.isNotEmpty &&
-            path.toLowerCase().startsWith(_saveDirectoryPath.toLowerCase())) {
-          try {
-            final f = File(path);
-            if (await f.exists()) {
-              await f.delete();
-            }
-          } catch (_) {
-            // Ignore cleanup failure if the file is open elsewhere.
+        if (!msg.isOutgoing) {
+          final contentUri = msg.contentUri;
+          if (platformBridge.isAndroid &&
+              contentUri != null &&
+              contentUri.isNotEmpty) {
+            await platformBridge.deletePublicFile(contentUri);
           }
+          final path = msg.localPath;
+          if (path != null && path.isNotEmpty) {
+            final managedDirs = await platformBridge.getManagedCacheDirectories();
+            final inSaveDir = _saveDirectoryPath.isNotEmpty &&
+                _isPathWithinDir(path, Directory(_saveDirectoryPath));
+            final inManaged =
+                managedDirs.any((dir) => _isPathWithinDir(path, dir));
+            if (inSaveDir || inManaged) {
+              try {
+                final f = File(path);
+                if (await f.exists()) {
+                  await f.delete();
+                }
+              } catch (_) {
+                // Ignore cleanup failure if the file is open elsewhere.
+              }
+            }
+          }
+          unawaited(refreshCacheStats());
         }
       }
     }
@@ -2514,7 +2551,10 @@ class AppController extends ChangeNotifier {
     }
     invalidateFileExists(prev.localPath);
     notifyListeners();
-    unawaited(_storage.saveMessages(peerId, list));
+    await _storage.saveMessages(peerId, list);
+    if (prev.isOutgoing && prev.localPath != null && prev.localPath!.isNotEmpty) {
+      unawaited(_deleteManagedFilesIfUnused([prev.localPath]));
+    }
   }
 
   ChatMessage _createOutgoingFileMessage(
@@ -2645,7 +2685,6 @@ class AppController extends ChangeNotifier {
     }
     if (offline) {
       _syncWaitingReconnectTimer();
-      _emitToast(l10n.queuedUntilOnlineToast(freshPeer.displayName));
       return;
     }
     if (pendingOnline.isNotEmpty && engine != null) {
@@ -2723,9 +2762,6 @@ class AppController extends ChangeNotifier {
     _sortedPeersCache = null;
     notifyListeners();
     await _persistKnownPeers();
-    _emitToast(
-      shouldClear ? l10n.localAliasCleared : l10n.localAliasUpdated,
-    );
   }
 
   Future<void> togglePinPeer(String peerId) async {
@@ -2753,7 +2789,368 @@ class AppController extends ChangeNotifier {
     await _storage.savePinnedPeers(persisted);
   }
 
+  String _pathKey(String path) {
+    final normalized = p.normalize(path);
+    return Platform.isWindows ? normalized.toLowerCase() : normalized;
+  }
+
+  bool _isPathWithinDir(String filePath, Directory dir) {
+    return p.isWithin(_pathKey(dir.path), _pathKey(filePath));
+  }
+
+  bool _hasActiveTransfer() {
+    for (final list in _conversations.values) {
+      for (final msg in list) {
+        if (msg.status == MessageStatus.transferring) return true;
+      }
+    }
+    return false;
+  }
+
+  Future<Set<String>> _collectActiveProtectedPaths({
+    bool includeStoredWaiting = true,
+  }) async {
+    final protected = <String>{};
+    void addPath(String? raw) {
+      if (raw != null && raw.isNotEmpty) {
+        protected.add(_pathKey(raw));
+      }
+    }
+
+    for (final list in _stagedFiles.values) {
+      for (final f in list) {
+        addPath(f.path);
+      }
+    }
+    final pending = _pendingShare;
+    if (pending != null) {
+      for (final f in pending.files) {
+        addPath(f.path);
+      }
+    }
+    for (final f in _waitingFilePayloads.values) {
+      addPath(f.path);
+    }
+    for (final list in _conversations.values) {
+      for (final msg in list) {
+        if (msg.status == MessageStatus.sending ||
+            msg.status == MessageStatus.waitingOnline ||
+            msg.status == MessageStatus.pendingAccept ||
+            msg.status == MessageStatus.transferring) {
+          addPath(msg.localPath);
+        }
+      }
+    }
+    if (includeStoredWaiting) {
+      final storedWaiting = await _storage.loadReferencedLocalPaths(
+        statuses: const {MessageStatus.waitingOnline},
+      );
+      for (final path in storedWaiting) {
+        addPath(path);
+      }
+    }
+    return protected;
+  }
+
+  Future<Set<String>> _collectAllReferencedPaths() async {
+    final refs = await _collectActiveProtectedPaths(includeStoredWaiting: true);
+    for (final list in _conversations.values) {
+      for (final msg in list) {
+        final raw = msg.localPath;
+        if (raw != null && raw.isNotEmpty) {
+          refs.add(_pathKey(raw));
+        }
+      }
+    }
+    return refs;
+  }
+
+  Future<({int bytes, int count})> _scanManagedCache() async {
+    final dirs = await platformBridge.getManagedCacheDirectories();
+    final seen = <String>{};
+    var totalBytes = 0;
+    var fileCount = 0;
+    for (final dir in dirs) {
+      if (!await dir.exists()) continue;
+      try {
+        await for (final entity in dir.list(recursive: true, followLinks: false)) {
+          if (entity is! File) continue;
+          final key = _pathKey(entity.path);
+          if (!seen.add(key)) continue;
+          try {
+            final stat = await entity.stat();
+            if (stat.type == FileSystemEntityType.file) {
+              totalBytes += stat.size;
+              fileCount++;
+            }
+          } catch (_) {
+            // Skip files removed concurrently during scan.
+          }
+        }
+      } catch (_) {
+        // Skip unreadable cache directories.
+      }
+    }
+    return (bytes: totalBytes, count: fileCount);
+  }
+
+  Future<CacheStats> refreshCacheStats() {
+    if (!_autoStartNetwork && !platformBridge.hasDirOverride) {
+      return Future<CacheStats>.value(_cacheStats);
+    }
+    final inFlight = _cacheScanInFlight;
+    if (inFlight != null) return inFlight;
+    final future = () async {
+      final scan = await _scanManagedCache();
+      final next = _cacheStats.copyWith(
+        sizeBytes: scan.bytes,
+        fileCount: scan.count,
+        updatedAt: DateTime.now(),
+      );
+      _cacheStats = next;
+      await _storage.saveCacheStats(next);
+      notifyListeners();
+      return next;
+    }();
+    _cacheScanInFlight = future;
+    future.whenComplete(() {
+      if (identical(_cacheScanInFlight, future)) {
+        _cacheScanInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _deleteManagedFilesIfUnused(Iterable<String?> paths) async {
+    if (!_autoStartNetwork && !platformBridge.hasDirOverride) return;
+    final candidates = paths
+        .whereType<String>()
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
+    if (candidates.isEmpty) return;
+
+    final managedDirs = await platformBridge.getManagedCacheDirectories();
+    final referenced = await _collectAllReferencedPaths();
+    var deletedAny = false;
+    for (final rawPath in candidates) {
+      if (!managedDirs.any((dir) => _isPathWithinDir(rawPath, dir))) continue;
+      if (referenced.contains(_pathKey(rawPath))) continue;
+      try {
+        final f = File(rawPath);
+        if (await f.exists()) {
+          await f.delete();
+          deletedAny = true;
+        }
+      } catch (_) {
+        // Ignore deletion failure for in-use files.
+      }
+      invalidateFileExists(rawPath);
+    }
+    if (deletedAny) {
+      await refreshCacheStats();
+    }
+  }
+
+  Future<void> _cleanupStartupCache() async {
+    if (!_autoStartNetwork && !platformBridge.hasDirOverride) return;
+    final managedDirs = await platformBridge.getManagedCacheDirectories();
+    final protected = await _collectActiveProtectedPaths(
+      includeStoredWaiting: true,
+    );
+    for (final dir in managedDirs) {
+      if (!await dir.exists()) continue;
+      final dirName = p.basename(dir.path).toLowerCase();
+      if (dirName == 'install') {
+        await for (final entity in dir.list(recursive: true, followLinks: false)) {
+          if (entity is File) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      } else if (dirName == 'received') {
+        await for (final entity in dir.list(recursive: false, followLinks: false)) {
+          if (entity is File && entity.path.toLowerCase().endsWith('.part')) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      } else if (dirName == 'outgoing') {
+        await for (final entity in dir.list(recursive: true, followLinks: false)) {
+          if (entity is File && !protected.contains(_pathKey(entity.path))) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _cleanupOutgoingCacheOnTerminal(
+    String peerId,
+    ChatMessage msg,
+  ) async {
+    if (!msg.isOutgoing || !msg.isFileLike) return;
+    if (msg.status != MessageStatus.completed &&
+        msg.status != MessageStatus.rejected) {
+      return;
+    }
+    final path = msg.localPath;
+    if (path == null || path.isEmpty) {
+      await refreshCacheStats();
+      return;
+    }
+    final outgoingDir = await platformBridge.getOutgoingCacheDirectory();
+    if (outgoingDir == null || !_isPathWithinDir(path, outgoingDir)) {
+      await refreshCacheStats();
+      return;
+    }
+    final targetKey = _pathKey(path);
+    final protected = await _collectActiveProtectedPaths(
+      includeStoredWaiting: true,
+    );
+    if (protected.contains(targetKey)) {
+      await refreshCacheStats();
+      return;
+    }
+    for (final list in _conversations.values) {
+      for (final other in list) {
+        if (other.id == msg.id) continue;
+        final otherPath = other.localPath;
+        if (otherPath != null && _pathKey(otherPath) == targetKey) {
+          await refreshCacheStats();
+          return;
+        }
+      }
+    }
+
+    String? thumbPath;
+    if (msg.status == MessageStatus.completed && msg.type == MessageType.image) {
+      thumbPath = await platformBridge.createImageThumbnail(path);
+    }
+    try {
+      final f = File(path);
+      if (await f.exists()) {
+        await f.delete();
+      }
+    } catch (_) {
+      // Keep running even if file is transiently locked.
+    }
+    invalidateFileExists(path);
+    if (thumbPath != null && thumbPath.isNotEmpty) {
+      invalidateFileExists(thumbPath);
+    }
+
+    final list = _conversations[peerId];
+    if (list != null) {
+      final idx = list.indexWhere((m) => m.id == msg.id);
+      if (idx >= 0) {
+        final current = list[idx];
+        if (current.localPath == path) {
+          list[idx] = thumbPath != null && thumbPath.isNotEmpty
+              ? current.copyWith(localPath: thumbPath)
+              : current.copyWith(clearLocalPath: true);
+          await _storage.saveMessages(peerId, list);
+          notifyListeners();
+        }
+      }
+    }
+    await refreshCacheStats();
+  }
+
+  Future<int> clearCache() async {
+    if (_isClearingCache) return 0;
+    if (!_autoStartNetwork && !platformBridge.hasDirOverride) return 0;
+
+    _isClearingCache = true;
+    notifyListeners();
+    var freedBytes = 0;
+    try {
+      final dirs = await platformBridge.getManagedCacheDirectories();
+      final protected = await _collectActiveProtectedPaths(
+        includeStoredWaiting: true,
+      );
+      final hasActive = _hasActiveTransfer();
+      final seen = <String>{};
+
+      for (final root in dirs) {
+        if (!await root.exists()) continue;
+        final subDirs = <Directory>[];
+        try {
+          await for (final entity
+              in root.list(recursive: true, followLinks: false)) {
+            if (entity is Directory) {
+              subDirs.add(entity);
+              continue;
+            }
+            if (entity is! File) continue;
+            final key = _pathKey(entity.path);
+            if (!seen.add(key)) continue;
+            if (protected.contains(key)) continue;
+            if (hasActive && entity.path.toLowerCase().endsWith('.part')) {
+              continue;
+            }
+            try {
+              final stat = await entity.stat();
+              if (stat.type != FileSystemEntityType.file) continue;
+              await entity.delete();
+              freedBytes += stat.size;
+            } catch (_) {
+              // Skip files that cannot be removed right now.
+            }
+          }
+        } catch (_) {
+          // Skip unreadable cache directories.
+        }
+        subDirs.sort((a, b) => b.path.length.compareTo(a.path.length));
+        for (final sub in subDirs) {
+          try {
+            if (await sub.list(followLinks: false).isEmpty) {
+              await sub.delete();
+            }
+          } catch (_) {}
+        }
+      }
+
+      invalidateFileExists();
+      final remaining = await _scanManagedCache();
+      final now = DateTime.now();
+      _cacheStats = CacheStats(
+        sizeBytes: remaining.bytes,
+        fileCount: remaining.count,
+        updatedAt: now,
+        lastClearedAt: now,
+        lastClearedBytes: freedBytes,
+      );
+      await _storage.saveCacheStats(_cacheStats);
+      _emitToast(
+        freedBytes > 0
+            ? l10n.cacheClearedToast(formatBytes(freedBytes))
+            : l10n.cacheAlreadyEmpty,
+      );
+      return freedBytes;
+    } finally {
+      _isClearingCache = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> clearChatHistory(String peerId) async {
+    final existingMessages = List<ChatMessage>.from(
+      _conversations[peerId] ?? const <ChatMessage>[],
+    );
+    final removedPaths =
+        existingMessages.map((m) => m.localPath).toList(growable: false);
+    for (final msg in existingMessages) {
+      if (msg.status == MessageStatus.waitingOnline) {
+        _waitingFilePayloads.remove(msg.id);
+      } else if (msg.status.isActiveTransfer) {
+        _engine?.cancelTransfer(msg);
+        _clearTransferProgressNotif(msg.id);
+      }
+    }
     _conversations[peerId] = [];
     _groupsByPeer.remove(peerId);
     _activeGroupIdByPeer.remove(peerId);
@@ -2764,8 +3161,13 @@ class AppController extends ChangeNotifier {
       _sortedPeersCache = null;
       await _persistKnownPeers();
     }
+    _syncWaitingReconnectTimer();
+    _syncTaskbarProgress();
     await _storage.deleteMessages(peerId);
     await _storage.deleteMessageGroups(peerId);
+    if (removedPaths.isNotEmpty) {
+      unawaited(_deleteManagedFilesIfUnused(removedPaths));
+    }
     notifyListeners();
   }
 
@@ -2838,7 +3240,6 @@ class AppController extends ChangeNotifier {
       final picked = await platformBridge.pickSaveDirectory();
       if (picked == null || picked.isEmpty) return;
       await updateSettings(_settings.copyWith(saveDirectory: picked));
-      _emitToast(l10n.saveDirUpdatedToast);
     } catch (e) {
       _emitToast(l10n.pickDirFailedToast('$e'));
     }

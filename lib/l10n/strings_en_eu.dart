@@ -262,6 +262,7 @@ const Map<String, String> kStringsEn = {
   'statusWaitingOnlineFile': 'Waiting to send when online',
   'offlineComposeHint': 'Peer is offline — messages will send automatically once online',
   'waitingOnlineBanner': 'Peer offline · {count} queued until online',
+  'waitingOnlineBadge': '{count} pending',
   'cancelSend': 'Cancel send',
   'cancelAllWaiting': 'Cancel all',
   'queuedUntilOnlineToast': 'Queued until {name} comes online',
@@ -294,6 +295,14 @@ const Map<String, String> kStringsEn = {
   'settingMinimizeToTraySubtitle': 'On by default. Keeps ZYSend connected in the background when you close the window.',
   'trayShowWindow': 'Show ZYSend',
   'trayQuit': 'Quit ZYSend',
+  'settingCache': 'Cache',
+  'cacheSizeSummary': '{size} · {count} temporary files',
+  'cacheEmptySummary': '0 B · No temporary cache',
+  'clearCache': 'Clear cache',
+  'clearCacheTitle': 'Clear cache',
+  'clearCacheConfirmBody': 'Delete {size} of temporary outgoing files, thumbnails, and installer cache. Files saved to Downloads and queued offline sends will not be affected.',
+  'cacheClearedToast': 'Cleared {size} of cache',
+  'cacheAlreadyEmpty': 'No cache to clear',
 };
 
 const Map<String, String> kStringsEs = {
@@ -558,6 +567,7 @@ const Map<String, String> kStringsEs = {
   'statusWaitingOnlineFile': 'Se enviará al conectarse',
   'offlineComposeHint': 'El equipo está sin conexión; se enviará al volver en línea',
   'waitingOnlineBanner': 'Sin conexión · {count} en espera de envío',
+  'waitingOnlineBadge': '{count} en espera',
   'cancelSend': 'Cancelar envío',
   'cancelAllWaiting': 'Cancelar todo',
   'queuedUntilOnlineToast': 'En espera hasta que {name} se conecte',
@@ -590,6 +600,14 @@ const Map<String, String> kStringsEs = {
   'settingMinimizeToTraySubtitle': 'Activado por defecto. Mantiene ZYSend activo en segundo plano.',
   'trayShowWindow': 'Mostrar ZYSend',
   'trayQuit': 'Salir de ZYSend',
+  'settingCache': 'Caché',
+  'cacheSizeSummary': '{size} · {count} archivos temporales',
+  'cacheEmptySummary': '0 B · Sin caché temporal',
+  'clearCache': 'Limpiar caché',
+  'clearCacheTitle': 'Limpiar caché',
+  'clearCacheConfirmBody': 'Se eliminarán {size} de archivos temporales de envío, miniaturas y caché de instalación. Los archivos guardados en Descargas y los envíos en espera no se verán afectados.',
+  'cacheClearedToast': 'Se limpiaron {size} de caché',
+  'cacheAlreadyEmpty': 'No hay caché para limpiar',
 };
 
 const Map<String, String> kStringsFr = {
@@ -854,6 +872,7 @@ const Map<String, String> kStringsFr = {
   'statusWaitingOnlineFile': 'Envoi automatique dès la connexion',
   'offlineComposeHint': 'Appareil hors ligne — envoi automatique à son retour',
   'waitingOnlineBanner': 'Hors ligne · {count} en file d\'attente',
+  'waitingOnlineBadge': '{count} en attente',
   'cancelSend': 'Annuler l\'envoi',
   'cancelAllWaiting': 'Tout annuler',
   'queuedUntilOnlineToast': 'En attente jusqu\'à la connexion de {name}',
@@ -886,6 +905,14 @@ const Map<String, String> kStringsFr = {
   'settingMinimizeToTraySubtitle': 'Activé par défaut. Garde ZYSend connecté en arrière-plan à la fermeture.',
   'trayShowWindow': 'Afficher ZYSend',
   'trayQuit': 'Quitter ZYSend',
+  'settingCache': 'Cache',
+  'cacheSizeSummary': '{size} · {count} fichiers temporaires',
+  'cacheEmptySummary': '0 B · Aucun cache temporaire',
+  'clearCache': 'Vider le cache',
+  'clearCacheTitle': 'Vider le cache',
+  'clearCacheConfirmBody': 'Supprimer {size} de fichiers temporaires d’envoi, vignettes et cache d’installation. Les fichiers enregistrés dans Téléchargements et les envois en attente ne sont pas affectés.',
+  'cacheClearedToast': '{size} de cache vidé',
+  'cacheAlreadyEmpty': 'Aucun cache à vider',
 };
 
 const Map<String, String> kStringsDe = {
@@ -1150,6 +1177,7 @@ const Map<String, String> kStringsDe = {
   'statusWaitingOnlineFile': 'Wird gesendet, sobald online',
   'offlineComposeHint': 'Gerät ist offline — wird automatisch gesendet, sobald online',
   'waitingOnlineBanner': 'Offline · {count} warten auf Verbindung',
+  'waitingOnlineBadge': '{count} wartend',
   'cancelSend': 'Senden abbrechen',
   'cancelAllWaiting': 'Alle abbrechen',
   'queuedUntilOnlineToast': 'In Warteschlange, bis {name} online ist',
@@ -1182,6 +1210,14 @@ const Map<String, String> kStringsDe = {
   'settingMinimizeToTraySubtitle': 'Standardmäßig aktiv. Hält ZYSend nach dem Schließen im Hintergrund verbunden.',
   'trayShowWindow': 'ZYSend anzeigen',
   'trayQuit': 'ZYSend beenden',
+  'settingCache': 'Cache',
+  'cacheSizeSummary': '{size} · {count} temporäre Dateien',
+  'cacheEmptySummary': '0 B · Kein temporärer Cache',
+  'clearCache': 'Cache leeren',
+  'clearCacheTitle': 'Cache leeren',
+  'clearCacheConfirmBody': '{size} an temporären Sendedateien, Vorschaubildern und Installations-Cache löschen. In Downloads gespeicherte Dateien und wartende Sendungen bleiben unberührt.',
+  'cacheClearedToast': '{size} Cache geleert',
+  'cacheAlreadyEmpty': 'Kein Cache zum Leeren vorhanden',
 };
 
 const Map<String, String> kStringsPt = {
@@ -1446,6 +1482,7 @@ const Map<String, String> kStringsPt = {
   'statusWaitingOnlineFile': 'Será enviado quando ficar online',
   'offlineComposeHint': 'Dispositivo offline — será enviado quando ficar online',
   'waitingOnlineBanner': 'Offline · {count} na fila de envio',
+  'waitingOnlineBadge': '{count} na fila',
   'cancelSend': 'Cancelar envio',
   'cancelAllWaiting': 'Cancelar tudo',
   'queuedUntilOnlineToast': 'Na fila até {name} ficar online',
@@ -1478,6 +1515,14 @@ const Map<String, String> kStringsPt = {
   'settingMinimizeToTraySubtitle': 'Ativado por padrão. Mantém o ZYSend conectado em segundo plano.',
   'trayShowWindow': 'Mostrar ZYSend',
   'trayQuit': 'Sair do ZYSend',
+  'settingCache': 'Cache',
+  'cacheSizeSummary': '{size} · {count} arquivos temporários',
+  'cacheEmptySummary': '0 B · Nenhum cache temporário',
+  'clearCache': 'Limpar cache',
+  'clearCacheTitle': 'Limpar cache',
+  'clearCacheConfirmBody': 'Excluir {size} de arquivos temporários de envio, miniaturas e cache de instalação. Arquivos salvos em Downloads e envios aguardando conexão não serão afetados.',
+  'cacheClearedToast': '{size} de cache limpo',
+  'cacheAlreadyEmpty': 'Nenhum cache para limpar',
 };
 
 const Map<String, String> kStringsRu = {
@@ -1742,6 +1787,7 @@ const Map<String, String> kStringsRu = {
   'statusWaitingOnlineFile': 'Отправка при подключении',
   'offlineComposeHint': 'Устройство не в сети — отправится автоматически при подключении',
   'waitingOnlineBanner': 'Не в сети · в очереди: {count}',
+  'waitingOnlineBadge': 'Ожидает: {count}',
   'cancelSend': 'Отменить отправку',
   'cancelAllWaiting': 'Отменить всё',
   'queuedUntilOnlineToast': 'В очереди до подключения {name}',
@@ -1774,4 +1820,12 @@ const Map<String, String> kStringsRu = {
   'settingMinimizeToTraySubtitle': 'Включено по умолчанию. Сохраняет подключение ZYSend в фоне.',
   'trayShowWindow': 'Показать ZYSend',
   'trayQuit': 'Выйти из ZYSend',
+  'settingCache': 'Кэш',
+  'cacheSizeSummary': '{size} · {count} врем. файлов',
+  'cacheEmptySummary': '0 B · Временного кэша нет',
+  'clearCache': 'Очистить кэш',
+  'clearCacheTitle': 'Очистить кэш',
+  'clearCacheConfirmBody': 'Будет удалено {size} временных файлов отправки, миниатюр и кэша установки. Файлы в Загрузках и ожидающие отправки не будут затронуты.',
+  'cacheClearedToast': 'Очищено {size} кэша',
+  'cacheAlreadyEmpty': 'Нет кэша для очистки',
 };

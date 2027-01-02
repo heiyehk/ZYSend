@@ -48,13 +48,6 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
     await widget.controller.updateSettings(
       widget.controller.settings.copyWith(port: port),
     );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(l10n.portApplied),
-        duration: const Duration(seconds: 2),
-      ),
-    );
   }
 
   @override

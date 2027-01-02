@@ -66,6 +66,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.delivered && !aTextAcked.isCompleted) {
           aTextAcked.complete();
@@ -123,6 +124,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.delivered && !bTextAcked.isCompleted) {
           bTextAcked.complete();
@@ -335,6 +337,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.completed &&
             localPath != null &&
@@ -377,6 +380,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.completed &&
             localPath != null &&
@@ -492,6 +496,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.failed &&
             messageId == 'pending-file-1' &&
@@ -783,7 +788,7 @@ void main() {
       alias: 'Sender-A',
       platform: DevicePlatform.windows,
       port: 0,
-      version: '0.0.9',
+      version: '0.0.10',
       localIps: const ['127.0.0.1'],
       certFingerprint: certA.fingerprint,
     );
@@ -798,7 +803,7 @@ void main() {
         alias: 'Receiver-B',
         platform: DevicePlatform.android,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certB.fingerprint,
       ),
@@ -955,7 +960,7 @@ void main() {
         alias: 'Receiver-A',
         platform: DevicePlatform.windows,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certA.fingerprint,
       ),
@@ -975,6 +980,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.completed &&
             localPath != null &&
@@ -990,7 +996,7 @@ void main() {
         alias: 'Sender-B',
         platform: DevicePlatform.android,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certB.fingerprint,
       ),
@@ -1007,6 +1013,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.completed && !bSenderDone.isCompleted) {
           bSenderDone.complete();
@@ -1092,7 +1099,7 @@ void main() {
         alias: 'WS-A',
         platform: DevicePlatform.windows,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certA.fingerprint,
       ),
@@ -1112,6 +1119,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.completed &&
             localPath != null &&
@@ -1127,7 +1135,7 @@ void main() {
         alias: 'WS-B',
         platform: DevicePlatform.android,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certB.fingerprint,
       ),
@@ -1150,6 +1158,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.completed &&
             localPath != null &&
@@ -1233,7 +1242,7 @@ void main() {
         alias: 'Modern-A',
         platform: DevicePlatform.windows,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certA.fingerprint,
       ),
@@ -1255,6 +1264,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.completed && localPath != null) {
           aDoneById[messageId] = localPath;
@@ -1374,7 +1384,7 @@ void main() {
         alias: 'Pool-A',
         platform: DevicePlatform.windows,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certA.fingerprint,
       ),
@@ -1399,6 +1409,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.completed && localPath != null) {
           aDoneByName[p.basename(localPath)] = localPath;
@@ -1415,7 +1426,7 @@ void main() {
         alias: 'Pool-B',
         platform: DevicePlatform.android,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certB.fingerprint,
       ),
@@ -1516,7 +1527,7 @@ void main() {
         alias: 'Resize-A',
         platform: DevicePlatform.windows,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certA.fingerprint,
       ),
@@ -1540,6 +1551,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.completed && localPath != null) {
           for (final entry in offersByName.entries) {
@@ -1558,7 +1570,7 @@ void main() {
         alias: 'Resize-B',
         platform: DevicePlatform.android,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certB.fingerprint,
       ),
@@ -1666,7 +1678,7 @@ void main() {
         alias: 'Fail-A',
         platform: DevicePlatform.windows,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certA.fingerprint,
       ),
@@ -1686,6 +1698,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.failed && !aFailed.isCompleted) {
           aFailed.complete();
@@ -1701,7 +1714,7 @@ void main() {
         alias: 'Fail-B',
         platform: DevicePlatform.android,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certB.fingerprint,
       ),
@@ -1718,6 +1731,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (status == MessageStatus.failed && !bFailed.isCompleted) {
           bFailed.complete();
@@ -1818,7 +1832,7 @@ void main() {
         alias: 'Cancel-A',
         platform: DevicePlatform.windows,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certA.fingerprint,
       ),
@@ -1842,6 +1856,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (messageId == bigMsgId &&
             status == MessageStatus.cancelled &&
@@ -1863,7 +1878,7 @@ void main() {
         alias: 'Cancel-B',
         platform: DevicePlatform.android,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certB.fingerprint,
       ),
@@ -1880,6 +1895,7 @@ void main() {
         String? displayPath,
         String? errorMessage,
         bool clearError = false,
+        bool clearLocalPath = false,
       }) {
         if (messageId == bigMsgId &&
             status == MessageStatus.transferring &&
@@ -1999,7 +2015,7 @@ void main() {
         alias: 'Rec-A',
         platform: DevicePlatform.windows,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certA.fingerprint,
       ),
@@ -2013,7 +2029,7 @@ void main() {
         alias: 'Rec-B',
         platform: DevicePlatform.android,
         port: 0,
-        version: '0.0.9',
+        version: '0.0.10',
         localIps: const ['127.0.0.1'],
         certFingerprint: certB.fingerprint,
       ),
@@ -2056,6 +2072,188 @@ void main() {
       expect(results, everyElement(isTrue));
       await allOffersArrived.future.timeout(const Duration(seconds: 10));
       expect(receivedNames, equals({'rec_0.bin', 'rec_1.bin', 'rec_2.bin'}));
+    } finally {
+      await engineA.stop();
+      await engineB.stop();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    }
+  });
+
+  test(
+      'incoming completion clears localPath or switches to thumbnail when sourceDeleted is true',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_pubdel_');
+    final saveDirA = Directory(p.join(tempRoot.path, 'save_a'));
+    final saveDirB = Directory(p.join(tempRoot.path, 'save_b'));
+    final thumbFile = File(p.join(tempRoot.path, 'thumb.jpg'));
+    await thumbFile.writeAsBytes(const [0xFF, 0xD8, 0xFF, 0xD9]);
+    final srcDoc = File(p.join(tempRoot.path, 'note.bin'));
+    final srcImg = File(p.join(tempRoot.path, 'pic.jpg'));
+    await srcDoc.writeAsBytes(List<int>.filled(2048, 0x22));
+    await srcImg.writeAsBytes(List<int>.filled(2048, 0x33));
+
+    final aOffers = <String, ChatMessage>{};
+    final aOfferDone = <String, Completer<ChatMessage>>{
+      'note.bin': Completer<ChatMessage>(),
+      'pic.jpg': Completer<ChatMessage>(),
+    };
+    final completedEvents = <String, ({
+      String? localPath,
+      String? contentUri,
+      String? displayPath,
+      bool clearLocalPath,
+    })>{};
+    final doneCompleter = Completer<void>();
+
+    final certA = generateSelfSignedTlsIdentity(commonName: 'Pub-A');
+    final certB = generateSelfSignedTlsIdentity(commonName: 'Pub-B');
+
+    final engineA = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'pub-a',
+        alias: 'Pub-A',
+        platform: DevicePlatform.android,
+        port: 0,
+        version: '0.0.10',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certA.fingerprint,
+      ),
+      saveDirectory: saveDirA,
+      tlsIdentity: certA,
+      onPersistToPublicDownloads: (sourcePath, fileName, mimeType) async {
+        final f = File(sourcePath);
+        if (await f.exists()) await f.delete();
+        final isImg = fileName.endsWith('.jpg');
+        return SavedPublicFile(
+          displayPath: 'Download/ZYSend/$fileName',
+          contentUri: 'content://media/external/downloads/$fileName',
+          localPath: isImg ? thumbFile.path : null,
+          sourceDeleted: true,
+        );
+      },
+      onIncomingMessage: (msg) {
+        if (!msg.isFileLike) return;
+        final name = msg.fileName ?? '';
+        aOffers[msg.id] = msg;
+        final c = aOfferDone[name];
+        if (c != null && !c.isCompleted) c.complete(msg);
+      },
+      onMessageUpdated: (
+        peerId,
+        messageId, {
+        MessageStatus? status,
+        int? transferredBytes,
+        double? speedBytesPerSec,
+        String? localPath,
+        String? contentUri,
+        String? displayPath,
+        String? errorMessage,
+        bool clearError = false,
+        bool clearLocalPath = false,
+      }) {
+        if (status == MessageStatus.completed) {
+          final name = aOffers[messageId]?.fileName ?? messageId;
+          completedEvents[name] = (
+            localPath: localPath,
+            contentUri: contentUri,
+            displayPath: displayPath,
+            clearLocalPath: clearLocalPath,
+          );
+          if (completedEvents.length == 2 && !doneCompleter.isCompleted) {
+            doneCompleter.complete();
+          }
+        }
+      },
+    );
+
+    final engineB = TransferEngine(
+      localInfo: LocalDeviceInfo(
+        id: 'pub-b',
+        alias: 'Pub-B',
+        platform: DevicePlatform.windows,
+        port: 0,
+        version: '0.0.10',
+        localIps: const ['127.0.0.1'],
+        certFingerprint: certB.fingerprint,
+      ),
+      saveDirectory: saveDirB,
+      tlsIdentity: certB,
+    );
+
+    try {
+      await engineA.start(preferredPort: 0, allowPortFallback: false);
+      final portB =
+          await engineB.start(preferredPort: 0, allowPortFallback: false);
+      expect(
+        await engineA.connectToPeer(
+          '127.0.0.1',
+          portB,
+          expectedFingerprint: certB.fingerprint,
+        ),
+        isNotNull,
+      );
+      final peerA = PeerDevice(
+        id: 'pub-a',
+        alias: 'Pub-A',
+        platform: DevicePlatform.android,
+        ip: '127.0.0.1',
+        port: engineA.boundPort,
+        discoverySource: DiscoverySource.inbound,
+        isOnline: true,
+        isConnected: true,
+        isPinned: false,
+        lastSeen: DateTime.now(),
+        certFingerprint: certA.fingerprint,
+      );
+
+      final docPicked = PickedLocalFile(
+        path: srcDoc.path,
+        name: 'note.bin',
+        size: await srcDoc.length(),
+        mimeType: 'application/octet-stream',
+      );
+      final imgPicked = PickedLocalFile(
+        path: srcImg.path,
+        name: 'pic.jpg',
+        size: await srcImg.length(),
+        mimeType: 'image/jpeg',
+      );
+      final docMsg = engineB.createOutgoingFileMessage(peerA, docPicked);
+      final imgMsg = engineB.createOutgoingFileMessage(peerA, imgPicked);
+      expect(await engineB.sendFileMessage(peerA, docMsg, docPicked), isTrue);
+      expect(await engineB.sendFileMessage(peerA, imgMsg, imgPicked), isTrue);
+
+      await engineA.acceptFile(
+        await aOfferDone['note.bin']!.future.timeout(const Duration(seconds: 5)),
+      );
+      await engineA.acceptFile(
+        await aOfferDone['pic.jpg']!.future.timeout(const Duration(seconds: 5)),
+      );
+      await doneCompleter.future.timeout(const Duration(seconds: 10));
+
+      expect(completedEvents['note.bin']?.clearLocalPath, isTrue);
+      expect(completedEvents['note.bin']?.localPath, isNull);
+      expect(
+        completedEvents['note.bin']?.contentUri,
+        'content://media/external/downloads/note.bin',
+      );
+      expect(
+        completedEvents['note.bin']?.displayPath,
+        'Download/ZYSend/note.bin',
+      );
+
+      expect(completedEvents['pic.jpg']?.clearLocalPath, isFalse);
+      expect(completedEvents['pic.jpg']?.localPath, thumbFile.path);
+      expect(
+        completedEvents['pic.jpg']?.contentUri,
+        'content://media/external/downloads/pic.jpg',
+      );
+      expect(
+        completedEvents['pic.jpg']?.displayPath,
+        'Download/ZYSend/pic.jpg',
+      );
     } finally {
       await engineA.stop();
       await engineB.stop();

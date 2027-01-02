@@ -25,10 +25,14 @@ class SavedPublicFile {
   const SavedPublicFile({
     required this.displayPath,
     required this.contentUri,
+    this.localPath,
+    this.sourceDeleted = false,
   });
 
   final String displayPath;
   final String contentUri;
+  final String? localPath;
+  final bool sourceDeleted;
 }
 
 class WindowsFirewallStatus {
@@ -175,13 +179,24 @@ class NotificationActionEvent {
 /// Implemented in `MainActivity.kt` (Android) and `flutter_window.cpp` (Windows)
 /// so the project builds without Windows Developer Mode plugin symlinks.
 class PlatformBridge {
-  PlatformBridge({this._appDataDirOverride}) {
+  PlatformBridge({
+    this._appDataDirOverride,
+    this._cacheDirOverride,
+    this._managedCacheDirsOverride,
+  }) {
     _channel.setMethodCallHandler(_handleNativeCall);
   }
 
   static const _channel = MethodChannel('io.github.heiyehk.zysend/platform');
 
   final Directory? _appDataDirOverride;
+  final Directory? _cacheDirOverride;
+  final List<Directory>? _managedCacheDirsOverride;
+
+  bool get hasDirOverride =>
+      _appDataDirOverride != null ||
+      _cacheDirOverride != null ||
+      _managedCacheDirsOverride != null;
   final StreamController<List<String>> _droppedFilesController =
       StreamController<List<String>>.broadcast();
   final StreamController<PendingSharePayload> _incomingShareController =
@@ -716,11 +731,120 @@ class PlatformBridge {
       },
     );
     if (res == null) return null;
+    final rawLocal = (res['localPath'] as String?)?.trim() ?? '';
     return SavedPublicFile(
       displayPath:
           (res['displayPath'] as String?) ?? 'Download/ZYSend/$fileName',
       contentUri: (res['contentUri'] as String?) ?? '',
+      localPath: rawLocal.isEmpty ? null : rawLocal,
+      sourceDeleted: res['sourceDeleted'] == true,
     );
+  }
+
+  Future<Directory> getCacheDirectory() async {
+    if (_cacheDirOverride != null) {
+      await _cacheDirOverride.create(recursive: true);
+      return _cacheDirOverride;
+    }
+    if (Platform.isAndroid) {
+      try {
+        final path = await _channel.invokeMethod<String>('getCacheDir');
+        if (path != null && path.isNotEmpty) {
+          final dir = Directory(path);
+          await dir.create(recursive: true);
+          return dir;
+        }
+      } catch (_) {
+        // Fallback below if channel unavailable.
+      }
+      final appData = await getAppDataDirectory();
+      final fallback = Directory(p.join(appData.path, 'cache'));
+      await fallback.create(recursive: true);
+      return fallback;
+    }
+    if (Platform.isWindows) {
+      return Directory(p.join(Directory.systemTemp.path, 'ZYSend', 'clipboard'));
+    }
+    final appData = await getAppDataDirectory();
+    return Directory(p.join(appData.path, 'cache'));
+  }
+
+  Future<List<Directory>> getManagedCacheDirectories() async {
+    final override = _managedCacheDirsOverride;
+    if (override != null) return List<Directory>.from(override);
+    if (_cacheDirOverride != null) {
+      final base = _cacheDirOverride.path;
+      return [
+        Directory(p.join(base, 'outgoing')),
+        Directory(p.join(base, 'thumbs')),
+        Directory(p.join(base, 'install')),
+        if (_appDataDirOverride != null)
+          Directory(p.join(_appDataDirOverride.path, 'received')),
+      ];
+    }
+    if (_appDataDirOverride != null) {
+      return [Directory(p.join(_appDataDirOverride.path, 'cache'))];
+    }
+    if (Platform.isAndroid) {
+      final cache = await getCacheDirectory();
+      final appData = await getAppDataDirectory();
+      return [
+        Directory(p.join(cache.path, 'outgoing')),
+        Directory(p.join(cache.path, 'thumbs')),
+        Directory(p.join(cache.path, 'install')),
+        Directory(p.join(appData.path, 'received')),
+      ];
+    }
+    if (Platform.isWindows) {
+      return [Directory(p.join(Directory.systemTemp.path, 'ZYSend', 'clipboard'))];
+    }
+    final appData = await getAppDataDirectory();
+    return [Directory(p.join(appData.path, 'cache'))];
+  }
+
+  Future<Directory?> getOutgoingCacheDirectory() async {
+    if (_cacheDirOverride != null) {
+      return Directory(p.join(_cacheDirOverride.path, 'outgoing'));
+    }
+    if (Platform.isAndroid) {
+      final cache = await getCacheDirectory();
+      return Directory(p.join(cache.path, 'outgoing'));
+    }
+    return null;
+  }
+
+  Future<String?> createImageThumbnail(
+    String sourcePath, {
+    int maxDimension = 720,
+    int quality = 78,
+  }) async {
+    if (!Platform.isAndroid || sourcePath.isEmpty) return null;
+    try {
+      final path = await _channel.invokeMethod<String>(
+        'createImageThumbnail',
+        {
+          'sourcePath': sourcePath,
+          'maxDimension': maxDimension,
+          'quality': quality,
+        },
+      );
+      return (path != null && path.isNotEmpty) ? path : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> deletePublicFile(String contentUri) async {
+    if (!Platform.isAndroid || contentUri.isEmpty) return false;
+    try {
+      return (await _channel.invokeMethod<bool>(
+            'deletePublicFile',
+            {'contentUri': contentUri},
+          )) ??
+          false;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> copyImageToClipboard({

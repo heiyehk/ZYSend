@@ -381,6 +381,8 @@ class DeviceListPanel extends StatelessWidget {
                           peer: peer,
                           selected: selected,
                           isWhitelisted: controller.isPeerWhitelisted(peer.id),
+                          waitingCount:
+                              controller.waitingOnlineCountFor(peer.id),
                           onTap: () => onSelectPeer(peer),
                           onShowContextMenu: (globalPosition) =>
                               showPeerContextMenu(
@@ -596,6 +598,7 @@ class _PeerTile extends StatelessWidget {
     required this.peer,
     required this.selected,
     required this.isWhitelisted,
+    required this.waitingCount,
     required this.onTap,
     required this.onShowContextMenu,
   });
@@ -603,6 +606,7 @@ class _PeerTile extends StatelessWidget {
   final PeerDevice peer;
   final bool selected;
   final bool isWhitelisted;
+  final int waitingCount;
   final VoidCallback onTap;
   final ValueChanged<Offset> onShowContextMenu;
 
@@ -795,6 +799,37 @@ class _PeerTile extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
+                        if (waitingCount > 0) ...[
+                          const SizedBox(width: 6),
+                          Tooltip(
+                            message: l10n.waitingOnlineBadge(waitingCount),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.crossSubnetBg,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: colors.crossSubnetFg
+                                      .withValues(alpha: 0.25),
+                                ),
+                              ),
+                              child: Text(
+                                '$waitingCount',
+                                style: TextStyle(
+                                  color: colors.crossSubnetFg,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                         if (peer.unreadCount > 0) ...[
                           const SizedBox(width: 6),
                           Container(

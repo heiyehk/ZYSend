@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zysend/core/platform_bridge.dart';
 import 'package:zysend/models/app_settings.dart';
+import 'package:zysend/models/cache_stats.dart';
 import 'package:zysend/models/chat_message.dart';
 import 'package:zysend/models/device.dart';
+import 'package:zysend/models/message_group.dart';
 import 'package:zysend/services/discovery_service.dart';
 import 'package:zysend/services/storage_service.dart';
 import 'package:zysend/state/app_controller.dart';
@@ -863,6 +865,190 @@ void main() {
       expect(reloaded.status, MessageStatus.cancelled);
 
       await Future<void>.delayed(const Duration(milliseconds: 120));
+      controller.dispose();
+    } finally {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      try {
+        if (await tempRoot.exists()) {
+          await tempRoot.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
+  });
+
+  test(
+      'AppController tracks cache stats, protects active files, and cleans deleted chat cache',
+      () async {
+    final tempRoot = await Directory.systemTemp.createTemp('zysend_cache_');
+    try {
+      final appDataDir = Directory('${tempRoot.path}${Platform.pathSeparator}data');
+      final cacheDir = Directory('${tempRoot.path}${Platform.pathSeparator}cache');
+      final outgoingDir =
+          Directory('${cacheDir.path}${Platform.pathSeparator}outgoing');
+      final thumbsDir =
+          Directory('${cacheDir.path}${Platform.pathSeparator}thumbs');
+      final externalUserFile =
+          File('${tempRoot.path}${Platform.pathSeparator}user_doc.txt');
+      await appDataDir.create(recursive: true);
+      await outgoingDir.create(recursive: true);
+      await thumbsDir.create(recursive: true);
+      await externalUserFile.writeAsBytes(List<int>.filled(512, 7));
+
+      final staleFile =
+          File('${outgoingDir.path}${Platform.pathSeparator}stale.bin');
+      final waitingFile =
+          File('${outgoingDir.path}${Platform.pathSeparator}waiting.bin');
+      final stagedFile =
+          File('${outgoingDir.path}${Platform.pathSeparator}staged.bin');
+      final groupThumb =
+          File('${thumbsDir.path}${Platform.pathSeparator}group_thumb.jpg');
+      final chatThumb =
+          File('${thumbsDir.path}${Platform.pathSeparator}chat_thumb.jpg');
+      await staleFile.writeAsBytes(List<int>.filled(1000, 1));
+      await waitingFile.writeAsBytes(List<int>.filled(2000, 2));
+      await stagedFile.writeAsBytes(List<int>.filled(3000, 3));
+      await groupThumb.writeAsBytes(List<int>.filled(400, 4));
+      await chatThumb.writeAsBytes(List<int>.filled(600, 5));
+
+      final peer = PeerDevice(
+        id: 'peer-cache',
+        alias: 'Cache Peer',
+        platform: DevicePlatform.android,
+        ip: '192.168.1.50',
+        port: 53318,
+        discoverySource: DiscoverySource.manual,
+        isOnline: false,
+        isConnected: false,
+        isPinned: false,
+        lastSeen: DateTime(2027, 1, 2, 14),
+      );
+      final bridge = PlatformBridge(
+        appDataDirOverride: appDataDir,
+        cacheDirOverride: cacheDir,
+      );
+      final controller = AppController.forTesting(
+        platformBridge: bridge,
+        settings: const AppSettings(
+          deviceId: 'self-cache',
+          alias: 'Self',
+          port: 53318,
+          localeCode: 'zh',
+        ),
+        interfaces: const [],
+        peers: [peer],
+        messageGroups: {
+          peer.id: [
+            MessageGroup(
+              id: 'grp-del',
+              name: 'To Delete',
+              createdAt: DateTime(2027, 1, 2, 14),
+              updatedAt: DateTime(2027, 1, 2, 14),
+            ),
+          ],
+        },
+        conversations: {
+          peer.id: [
+            ChatMessage(
+              id: 'm-wait',
+              peerId: peer.id,
+              direction: MessageDirection.outgoing,
+              type: MessageType.file,
+              timestamp: DateTime(2027, 1, 2, 14, 0),
+              status: MessageStatus.waitingOnline,
+              fileName: 'waiting.bin',
+              fileSize: 2000,
+              localPath: waitingFile.path,
+            ),
+            ChatMessage(
+              id: 'm-grp',
+              peerId: peer.id,
+              direction: MessageDirection.incoming,
+              type: MessageType.image,
+              timestamp: DateTime(2027, 1, 2, 14, 1),
+              status: MessageStatus.completed,
+              fileName: 'g.jpg',
+              fileSize: 400,
+              localPath: groupThumb.path,
+              groupId: 'grp-del',
+              groupName: 'To Delete',
+            ),
+            ChatMessage(
+              id: 'm-chat',
+              peerId: peer.id,
+              direction: MessageDirection.incoming,
+              type: MessageType.image,
+              timestamp: DateTime(2027, 1, 2, 14, 2),
+              status: MessageStatus.completed,
+              fileName: 'c.jpg',
+              fileSize: 600,
+              localPath: chatThumb.path,
+            ),
+            ChatMessage(
+              id: 'm-ext',
+              peerId: peer.id,
+              direction: MessageDirection.outgoing,
+              type: MessageType.file,
+              timestamp: DateTime(2027, 1, 2, 14, 3),
+              status: MessageStatus.completed,
+              fileName: 'user_doc.txt',
+              fileSize: 512,
+              localPath: externalUserFile.path,
+            ),
+          ],
+        },
+      );
+
+      controller.stageFiles(peer.id, [
+        PickedLocalFile(
+          path: stagedFile.path,
+          name: 'staged.bin',
+          size: 3000,
+          mimeType: 'application/octet-stream',
+        ),
+      ]);
+
+      final initialStats = await controller.refreshCacheStats();
+      expect(initialStats.sizeBytes, 7000);
+      expect(initialStats.fileCount, 5);
+
+      final storage = StorageService(bridge);
+      final persisted = await storage.loadCacheStats();
+      expect(persisted.sizeBytes, 7000);
+      expect(persisted.fileCount, 5);
+
+      // clearCache removes stale + unreferenced thumbs, keeps waitingOnline + staged.
+      final freed = await controller.clearCache();
+      expect(freed, 2000);
+      expect(await staleFile.exists(), isFalse);
+      expect(await groupThumb.exists(), isFalse);
+      expect(await chatThumb.exists(), isFalse);
+      expect(await waitingFile.exists(), isTrue);
+      expect(await stagedFile.exists(), isTrue);
+      expect(await externalUserFile.exists(), isTrue);
+      expect(controller.cacheSizeBytes, 5000);
+      expect(controller.cacheFileCount, 2);
+      expect((await storage.loadCacheStats()).lastClearedBytes, 2000);
+
+      // Recreate thumbs and verify deleteMessageGroup / clearChatHistory cleanup.
+      await groupThumb.writeAsBytes(List<int>.filled(400, 4));
+      await chatThumb.writeAsBytes(List<int>.filled(600, 5));
+      await controller.deleteMessageGroup(peer.id, 'grp-del');
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(await groupThumb.exists(), isFalse);
+      expect(await chatThumb.exists(), isTrue);
+      expect(await externalUserFile.exists(), isTrue);
+
+      await controller.clearChatHistory(peer.id);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(await chatThumb.exists(), isFalse);
+      expect(await waitingFile.exists(), isFalse);
+      expect(await externalUserFile.exists(), isTrue);
+      expect(await stagedFile.exists(), isTrue);
+
+      final finalStats = await controller.refreshCacheStats();
+      expect(finalStats.sizeBytes, 3000);
+      expect(CacheStats.fromJson(finalStats.toJson()).sizeBytes, 3000);
+
       controller.dispose();
     } finally {
       await Future<void>.delayed(const Duration(milliseconds: 80));

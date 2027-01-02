@@ -67,7 +67,7 @@ flutter build linux --release
 Windows NSIS installer (requires NSIS 3.x):
 
 ```powershell
-makensis /INPUTCHARSET UTF8 /DAPP_VERSION=0.0.9 installer\zysend.nsi
+makensis /INPUTCHARSET UTF8 /DAPP_VERSION=0.0.10 installer\zysend.nsi
 ```
 
 ## License

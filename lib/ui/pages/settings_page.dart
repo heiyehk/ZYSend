@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/format_utils.dart';
 import '../../l10n/app_localizations.dart';
 import '../../l10n/model_l10n.dart';
 import '../../models/app_settings.dart';
@@ -26,6 +29,39 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   bool _checkingUpdate = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(widget.controller.refreshCacheStats());
+  }
+
+  Future<void> _confirmClearCache(BuildContext context) async {
+    final l10n = context.l10n;
+    final controller = widget.controller;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(l10n.clearCacheTitle),
+        content: Text(
+          l10n.clearCacheConfirmBody(formatBytes(controller.cacheSizeBytes)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(l10n.clearCache),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await controller.clearCache();
+    }
+  }
 
   Future<void> _showLanguagePicker() async {
     final l10n = context.l10n;
@@ -439,7 +475,38 @@ class _SettingsPageState extends State<SettingsPage> {
                               : null,
                         ),
                         const Divider(),
-                        // 6. Cross-subnet scan
+                        // 6. Cache management
+                        ListTile(
+                          leading: Icon(
+                            Icons.cleaning_services_outlined,
+                            size: 22,
+                            color: colors.mutedText,
+                          ),
+                          title: Text(l10n.settingCache),
+                          subtitle: Text(
+                            controller.cacheSizeBytes > 0
+                                ? l10n.cacheSizeSummary(
+                                    formatBytes(controller.cacheSizeBytes),
+                                    controller.cacheFileCount,
+                                  )
+                                : l10n.cacheEmptySummary,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colors.mutedText,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: TextButton(
+                            onPressed: (controller.cacheSizeBytes == 0 ||
+                                    controller.isClearingCache)
+                                ? null
+                                : () => _confirmClearCache(context),
+                            child: Text(l10n.clearCache),
+                          ),
+                        ),
+                        const Divider(),
+                        // 7. Cross-subnet scan
                         ListTile(
                           leading: Icon(
                             Icons.radar_rounded,

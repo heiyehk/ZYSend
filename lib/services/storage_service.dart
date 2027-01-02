@@ -9,6 +9,7 @@ import '../core/format_utils.dart';
 import '../core/platform_bridge.dart';
 import '../core/tls_certificate.dart';
 import '../models/app_settings.dart';
+import '../models/cache_stats.dart';
 import '../models/chat_message.dart';
 import '../models/device.dart';
 import '../models/message_group.dart';
@@ -72,6 +73,68 @@ class StorageService {
   Future<File> _trustedFingerprintsFile() async {
     final base = await _ensureBaseDir();
     return File(p.join(base.path, 'trusted_fingerprints.json'));
+  }
+
+  Future<File> _cacheStatsFile() async {
+    final base = await _ensureBaseDir();
+    return File(p.join(base.path, 'cache_stats.json'));
+  }
+
+  Future<CacheStats> loadCacheStats() async {
+    try {
+      final file = await _cacheStatsFile();
+      if (!await file.exists()) return const CacheStats();
+      final raw = await file.readAsString();
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return CacheStats.fromJson(decoded);
+      }
+    } catch (_) {
+      // Ignore corrupt cache stats and start fresh.
+    }
+    return const CacheStats();
+  }
+
+  Future<void> saveCacheStats(CacheStats stats) async {
+    try {
+      final file = await _cacheStatsFile();
+      await _writeJsonFile(file, stats.toJson());
+    } catch (_) {
+      // Ignore transient disk errors.
+    }
+  }
+
+  Future<Set<String>> loadReferencedLocalPaths({
+    Set<MessageStatus>? statuses,
+  }) async {
+    final paths = <String>{};
+    try {
+      final chatsDir = await _ensureChatsDir();
+      await for (final entity in chatsDir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        if (!name.endsWith('.json') || name.endsWith('.groups.json')) continue;
+        try {
+          final raw = await entity.readAsString();
+          final decoded = jsonDecode(raw);
+          if (decoded is! List) continue;
+          for (final item in decoded) {
+            if (item is! Map<String, dynamic>) continue;
+            final msg = ChatMessage.fromJson(item);
+            if (statuses != null && !statuses.contains(msg.status)) continue;
+            final localPath = msg.localPath;
+            if (localPath != null && localPath.isNotEmpty) {
+              paths.add(localPath);
+            }
+          }
+        } catch (_) {
+          // Skip malformed chat files rather than aborting scan.
+        }
+      }
+    } catch (_) {
+      // Ignore directory listing failures.
+    }
+    return paths;
   }
 
   Future<TlsIdentity> loadOrCreateTlsIdentity({String commonName = 'ZYSend'}) async {

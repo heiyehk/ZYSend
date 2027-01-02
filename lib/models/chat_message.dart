@@ -141,6 +141,7 @@ class ChatMessage {
     bool clearError = false,
     bool clearText = false,
     bool clearFilePaths = false,
+    bool clearLocalPath = false,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -154,7 +155,9 @@ class ChatMessage {
       fileName: fileName ?? this.fileName,
       fileSize: fileSize ?? this.fileSize,
       mimeType: mimeType ?? this.mimeType,
-      localPath: clearFilePaths ? null : (localPath ?? this.localPath),
+      localPath: (clearFilePaths || clearLocalPath)
+          ? null
+          : (localPath ?? this.localPath),
       contentUri: clearFilePaths ? null : (contentUri ?? this.contentUri),
       displayPath: clearFilePaths ? null : (displayPath ?? this.displayPath),
       transferredBytes: transferredBytes ?? this.transferredBytes,

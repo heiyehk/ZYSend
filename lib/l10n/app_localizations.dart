@@ -446,6 +446,8 @@ class AppLocalizations {
   String get offlineComposeHint => _t('offlineComposeHint');
   String waitingOnlineBanner(int count) =>
       _t('waitingOnlineBanner', {'count': '$count'});
+  String waitingOnlineBadge(int count) =>
+      _t('waitingOnlineBadge', {'count': '$count'});
   String get cancelSend => _t('cancelSend');
   String get cancelAllWaiting => _t('cancelAllWaiting');
   String queuedUntilOnlineToast(String name) =>
@@ -488,6 +490,17 @@ class AppLocalizations {
       _t('settingMinimizeToTraySubtitle');
   String get trayShowWindow => _t('trayShowWindow');
   String get trayQuit => _t('trayQuit');
+  String get settingCache => _t('settingCache');
+  String cacheSizeSummary(String size, int count) =>
+      _t('cacheSizeSummary', {'size': size, 'count': '$count'});
+  String get cacheEmptySummary => _t('cacheEmptySummary');
+  String get clearCache => _t('clearCache');
+  String get clearCacheTitle => _t('clearCacheTitle');
+  String clearCacheConfirmBody(String size) =>
+      _t('clearCacheConfirmBody', {'size': size});
+  String cacheClearedToast(String size) =>
+      _t('cacheClearedToast', {'size': size});
+  String get cacheAlreadyEmpty => _t('cacheAlreadyEmpty');
 }
 
 class _AppLocalizationsDelegate
